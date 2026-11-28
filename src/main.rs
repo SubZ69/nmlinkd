@@ -3,6 +3,7 @@ mod connectivity;
 mod mapping;
 mod netlink;
 mod nm;
+mod rfkill;
 mod state;
 
 use tracing::{error, info};
