@@ -42,16 +42,28 @@ pub fn device_from_link_msg(msg: &LinkMessage) -> Option<DeviceInfo> {
         return None;
     }
 
+    let is_wifi = !is_wireguard && is_wireless(&iface_name);
+
     let mut dev = DeviceInfo::new(ifindex, iface_name);
     if let Some(m) = mac {
         dev.hw_address = m;
     }
     if is_wireguard {
         dev.device_type = mapping::nm_device_type::WIREGUARD;
+    } else if is_wifi {
+        dev.device_type = mapping::nm_device_type::WIFI;
     }
     dev.link_flags = flags;
     dev.nm_state = mapping::netlink_flags_to_nm_device(flags, false, false);
     Some(dev)
+}
+
+/// Check if interface is a cfg80211 (Wi-Fi) device.
+fn is_wireless(iface_name: &str) -> bool {
+    std::path::Path::new("/sys/class/net")
+        .join(iface_name)
+        .join("phy80211")
+        .exists()
 }
 
 /// Check if interface should be ignored (virtual interfaces, containers, etc.)

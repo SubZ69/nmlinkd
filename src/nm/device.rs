@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use zbus::Connection;
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::OwnedObjectPath;
 
-use crate::mapping::nm_device_state;
+use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+
+use crate::mapping::{nm_80211_mode, nm_device_state};
 use crate::nm::signals;
 use crate::state::{self, SharedState, SharedStateExt};
 
@@ -46,6 +48,71 @@ impl NmDeviceWired {
             .await
             .unwrap_or(false)
     }
+}
+
+pub struct NmDeviceWireless {
+    pub ifindex: i32,
+    pub state: SharedState,
+}
+
+/// Read-only Wi-Fi interface: nmlinkd mirrors the kernel and never scans or
+/// changes the radio state (that belongs to iwd/wpa_supplicant).
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Device.Wireless")]
+impl NmDeviceWireless {
+    #[zbus(property)]
+    async fn hw_address(&self) -> String {
+        self.state
+            .with_device(self.ifindex, |d| d.hw_address.clone())
+            .await
+            .unwrap_or_default()
+    }
+
+    #[zbus(property)]
+    async fn perm_hw_address(&self) -> String {
+        self.hw_address().await
+    }
+
+    #[zbus(property)]
+    fn mode(&self) -> u32 {
+        nm_80211_mode::INFRA
+    }
+
+    #[zbus(property)]
+    fn bitrate(&self) -> u32 {
+        0
+    }
+
+    #[zbus(property)]
+    fn active_access_point(&self) -> OwnedObjectPath {
+        OwnedObjectPath::try_from("/").expect("valid root path")
+    }
+
+    #[zbus(property)]
+    fn access_points(&self) -> Vec<OwnedObjectPath> {
+        Vec::new()
+    }
+
+    #[zbus(property)]
+    fn wireless_capabilities(&self) -> u32 {
+        0
+    }
+
+    #[zbus(property)]
+    fn last_scan(&self) -> i64 {
+        -1
+    }
+
+    fn get_access_points(&self) -> Vec<OwnedObjectPath> {
+        self.access_points()
+    }
+
+    fn get_all_access_points(&self) -> Vec<OwnedObjectPath> {
+        self.access_points()
+    }
+
+    /// No-op: scanning is the Wi-Fi daemon's job. Returns success so libnm
+    /// (which calls this when the network menu opens) doesn't log errors.
+    fn request_scan(&self, _options: HashMap<String, OwnedValue>) {}
 }
 
 /// Stub interface — gnome-control-center requires it for NM_IS_DEVICE_WIREGUARD().

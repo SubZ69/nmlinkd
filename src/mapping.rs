@@ -20,7 +20,13 @@ pub mod nm_device_state {
 /// NetworkManager device type (NMDeviceType).
 pub mod nm_device_type {
     pub const ETHERNET: u32 = 1;
+    pub const WIFI: u32 = 2;
     pub const WIREGUARD: u32 = 29;
+}
+
+/// NetworkManager 802.11 mode (NM80211Mode).
+pub mod nm_80211_mode {
+    pub const INFRA: u32 = 2;
 }
 
 /// NetworkManager connectivity state (NMConnectivityState).
@@ -121,10 +127,10 @@ pub fn probe_result_to_connectivity(result: ProbeResult) -> u32 {
 
 /// Map device type to NM connection type string.
 pub fn device_type_to_connection_type(device_type: u32) -> &'static str {
-    if device_type == nm_device_type::WIREGUARD {
-        "wireguard"
-    } else {
-        "802-3-ethernet"
+    match device_type {
+        nm_device_type::WIREGUARD => "wireguard",
+        nm_device_type::WIFI => "802-11-wireless",
+        _ => "802-3-ethernet",
     }
 }
 

@@ -30,11 +30,22 @@ impl NmSettingsConnection {
 
         settings.insert("connection".to_string(), connection);
 
-        // Empty 802-3-ethernet section — required for libnm's
+        // Type-specific section — required for libnm's
         // nm_device_filter_connections() to consider this connection
-        // compatible with an ethernet device.
-        if device_type != nm_device_type::WIREGUARD {
-            settings.insert("802-3-ethernet".to_string(), HashMap::new());
+        // compatible with the device.
+        match device_type {
+            nm_device_type::WIREGUARD => {}
+            nm_device_type::WIFI => {
+                // The ssid key must be present: a missing one yields a NULL
+                // GBytes in libnm and crashes gnome-control-center.
+                let mut wireless = HashMap::new();
+                wireless.insert("ssid".to_string(), Value::new(Vec::<u8>::new()));
+                wireless.insert("mode".to_string(), Value::new("infrastructure"));
+                settings.insert("802-11-wireless".to_string(), wireless);
+            }
+            _ => {
+                settings.insert("802-3-ethernet".to_string(), HashMap::new());
+            }
         }
 
         settings

@@ -16,7 +16,7 @@ use crate::mapping::nm_device_type;
 use crate::state::{self, SharedState};
 
 use active_connection::NmActiveConnection;
-use device::{NmDevice, NmDeviceWireGuard, NmDeviceWired};
+use device::{NmDevice, NmDeviceWireGuard, NmDeviceWired, NmDeviceWireless};
 use ip_config::{NmIp4Config, NmIp6Config};
 use manager::NmManager;
 use settings::NmSettings;
@@ -86,6 +86,14 @@ pub async fn serve(shared: SharedState) -> Result<Connection> {
 
         if *device_type == nm_device_type::WIREGUARD {
             builder = builder.serve_at(&p.dev, NmDeviceWireGuard)?;
+        } else if *device_type == nm_device_type::WIFI {
+            builder = builder.serve_at(
+                &p.dev,
+                NmDeviceWireless {
+                    ifindex: *ifindex,
+                    state: shared.clone(),
+                },
+            )?;
         } else {
             builder = builder.serve_at(
                 &p.dev,
@@ -162,6 +170,15 @@ pub async fn register_device(conn: &Connection, ifindex: i32, state: SharedState
 
     if device_type == nm_device_type::WIREGUARD {
         obj.at(&p.dev, NmDeviceWireGuard).await?;
+    } else if device_type == nm_device_type::WIFI {
+        obj.at(
+            &p.dev,
+            NmDeviceWireless {
+                ifindex,
+                state: state.clone(),
+            },
+        )
+        .await?;
     } else {
         obj.at(
             &p.dev,
@@ -213,6 +230,8 @@ pub async fn unregister_device(conn: &Connection, ifindex: i32, device_type: u32
     obj.remove::<NmDevice, _>(&p.dev).await?;
     if device_type == nm_device_type::WIREGUARD {
         obj.remove::<NmDeviceWireGuard, _>(&p.dev).await?;
+    } else if device_type == nm_device_type::WIFI {
+        obj.remove::<NmDeviceWireless, _>(&p.dev).await?;
     } else {
         obj.remove::<NmDeviceWired, _>(&p.dev).await?;
     }
