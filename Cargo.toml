@@ -9,10 +9,10 @@ keywords = ["networkmanager", "netlink", "dbus", "network"]
 [dependencies]
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "signal"] }
-rtnetlink = "0.18"
-netlink-packet-core = "0.8"
-netlink-packet-route = "0.25"
-netlink-sys = "0.8"
+rtnetlink = "0.24"
+netlink-packet-core = "0.9"
+netlink-packet-route = "0.34"
+netlink-sys = "0.9"
 futures = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
