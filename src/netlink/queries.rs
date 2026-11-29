@@ -2,7 +2,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use futures::TryStreamExt;
 use netlink_packet_route::address::AddressAttribute;
-use netlink_packet_route::route::{RouteAddress, RouteAttribute};
+use netlink_packet_route::route::{RouteAddress, RouteAttribute, RouteHeader};
 use rtnetlink::RouteMessageBuilder;
 use tracing::{debug, warn};
 
@@ -85,17 +85,19 @@ pub async fn load_default_gateways(handle: &rtnetlink::Handle, shared: &SharedSt
     let route_msg = RouteMessageBuilder::<Ipv4Addr>::new().build();
     let mut routes = handle.route().get(route_msg).execute();
     while let Some(msg) = routes.try_next().await? {
-        if let Some((gw, idx, metric)) = parse_default_gateway(&msg, |a| match a {
+        if let Some((gw, idx, metric, in_main)) = parse_default_gateway(&msg, |a| match a {
             RouteAddress::Inet(ip) => Some(IpAddr::V4(*ip)),
             _ => None,
         }) {
             let mut state = shared.write().await;
             if let Some(dev) = state.devices.get_mut(&idx)
                 && let IpAddr::V4(v4) = gw
+                && (in_main || dev.gateway4.is_none())
             {
-                debug!(iface = %dev.name, gateway = %v4, metric, "loaded IPv4 default gateway");
+                debug!(iface = %dev.name, gateway = %v4, metric, in_main, "loaded IPv4 default gateway");
                 dev.gateway4 = Some(v4);
                 dev.metric4 = Some(metric);
+                dev.main_default |= in_main;
             }
         }
     }
@@ -103,17 +105,19 @@ pub async fn load_default_gateways(handle: &rtnetlink::Handle, shared: &SharedSt
     let route_msg = RouteMessageBuilder::<Ipv6Addr>::new().build();
     let mut routes = handle.route().get(route_msg).execute();
     while let Some(msg) = routes.try_next().await? {
-        if let Some((gw, idx, metric)) = parse_default_gateway(&msg, |a| match a {
+        if let Some((gw, idx, metric, in_main)) = parse_default_gateway(&msg, |a| match a {
             RouteAddress::Inet6(ip) => Some(IpAddr::V6(*ip)),
             _ => None,
         }) {
             let mut state = shared.write().await;
             if let Some(dev) = state.devices.get_mut(&idx)
                 && let IpAddr::V6(v6) = gw
+                && (in_main || dev.gateway6.is_none())
             {
-                debug!(iface = %dev.name, gateway = %v6, metric, "loaded IPv6 default gateway");
+                debug!(iface = %dev.name, gateway = %v6, metric, in_main, "loaded IPv6 default gateway");
                 dev.gateway6 = Some(v6);
                 dev.metric6 = Some(metric);
+                dev.main_default |= in_main;
             }
         }
     }
@@ -121,27 +125,31 @@ pub async fn load_default_gateways(handle: &rtnetlink::Handle, shared: &SharedSt
     Ok(())
 }
 
-/// Extract (gateway, ifindex, metric) from a default route message (prefix_len == 0).
-/// Metric defaults to 0 (kernel's default priority) when the route doesn't set one.
+/// Extract (gateway, ifindex, metric, in_main_table) from a default route message
+/// (prefix_len == 0). Metric defaults to 0 (kernel's default priority) when the route
+/// doesn't set one. The table comes from `RTA_TABLE` (ids > 255), else the header.
 fn parse_default_gateway(
     msg: &netlink_packet_route::route::RouteMessage,
     extract_gw: impl Fn(&RouteAddress) -> Option<IpAddr>,
-) -> Option<(IpAddr, i32, u32)> {
+) -> Option<(IpAddr, i32, u32, bool)> {
     if msg.header.destination_prefix_length != 0 {
         return None;
     }
     let mut gateway = None;
     let mut oif = None;
     let mut metric = 0;
+    let mut table = u32::from(msg.header.table);
     for attr in &msg.attributes {
         match attr {
             RouteAttribute::Gateway(addr) => gateway = extract_gw(addr),
             RouteAttribute::Oif(idx) => oif = Some(*idx as i32),
             RouteAttribute::Priority(p) => metric = *p,
+            RouteAttribute::Table(t) => table = *t,
             _ => {}
         }
     }
-    gateway.zip(oif).map(|(gw, idx)| (gw, idx, metric))
+    let in_main = table == u32::from(RouteHeader::RT_TABLE_MAIN);
+    gateway.zip(oif).map(|(gw, idx)| (gw, idx, metric, in_main))
 }
 
 /// Reload IP addresses for a single interface.
@@ -171,6 +179,7 @@ pub async fn reload_gateways(handle: &rtnetlink::Handle, shared: &SharedState) -
             dev.gateway6 = None;
             dev.metric4 = None;
             dev.metric6 = None;
+            dev.main_default = false;
         }
         before
     };

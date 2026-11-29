@@ -167,23 +167,26 @@ impl AppState {
         };
     }
 
-    /// The device NM reports as primary: must have a gateway by lowest metric then ifindex.
+    /// The device NM reports as primary: must have a default route in the main table,
+    /// by lowest metric then ifindex. Like NM, defaults in other tables (policy routing,
+    /// e.g. a VPN with its own table) don't count.
     pub fn primary_device(&self) -> Option<&DeviceInfo> {
         self.devices
             .values()
-            .filter(|d| d.nm_state == mapping::nm_device_state::ACTIVATED && d.has_gateway())
+            .filter(|d| d.nm_state == mapping::nm_device_state::ACTIVATED && d.main_default)
             .min_by_key(|d| (d.best_metric(), d.ifindex))
     }
 
     /// The active device expected to become primary once it gets a gateway
-    /// (`ActivatingConnection`). None if some device is already primary.
+    /// (`ActivatingConnection`). None if some device is already primary. Devices that
+    /// already have a gateway outside the main table never will.
     pub fn activating_device(&self) -> Option<&DeviceInfo> {
         if self.primary_device().is_some() {
             return None;
         }
         self.devices
             .values()
-            .filter(|d| d.nm_state == mapping::nm_device_state::ACTIVATED)
+            .filter(|d| d.nm_state == mapping::nm_device_state::ACTIVATED && !d.has_gateway())
             .min_by_key(|d| d.ifindex)
     }
 }
@@ -202,6 +205,8 @@ pub struct DeviceInfo {
     pub gateway6: Option<Ipv6Addr>,
     pub metric4: Option<u32>,
     pub metric6: Option<u32>,
+    /// A default route via this device is in the main table (primary candidate).
+    pub main_default: bool,
     pub wifi: Option<WifiInfo>,
 }
 
@@ -236,6 +241,7 @@ impl DeviceInfo {
             gateway6: None,
             metric4: None,
             metric6: None,
+            main_default: false,
             wifi: None,
         }
     }
@@ -320,6 +326,7 @@ impl DeviceInfo {
             {
                 self.gateway4 = None;
                 self.gateway6 = None;
+                self.main_default = false;
             }
 
             Some((new_state, old_state))
