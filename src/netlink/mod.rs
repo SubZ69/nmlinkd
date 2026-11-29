@@ -1,4 +1,5 @@
 pub mod monitor;
+pub mod nl80211;
 pub mod queries;
 
 use futures::TryStreamExt;
@@ -130,5 +131,35 @@ pub async fn load_initial_state(shared: &SharedState) -> Result<()> {
         state.recompute_global_state();
     }
 
+    refresh_wifi_info(shared).await;
+
     Ok(())
+}
+
+/// Query nl80211 for every Wi-Fi device and store the associated BSS.
+/// Returns the ifindexes whose Wi-Fi info changed.
+pub async fn refresh_wifi_info(shared: &SharedState) -> Vec<i32> {
+    let wifi_devices: Vec<i32> = shared
+        .read()
+        .await
+        .devices
+        .values()
+        .filter(|d| d.device_type == mapping::nm_device_type::WIFI)
+        .map(|d| d.ifindex)
+        .collect();
+
+    let mut changed = Vec::new();
+    for ifindex in wifi_devices {
+        let info = nl80211::query_wifi_info(ifindex as u32).await;
+
+        let mut state = shared.write().await;
+        if let Some(dev) = state.devices.get_mut(&ifindex)
+            && dev.wifi != info
+        {
+            info!(ifindex, iface = %dev.name, ?info, "wifi info updated");
+            dev.wifi = info;
+            changed.push(ifindex);
+        }
+    }
+    changed
 }

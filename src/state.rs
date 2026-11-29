@@ -197,6 +197,16 @@ pub struct DeviceInfo {
     pub gateway6: Option<Ipv6Addr>,
     pub metric4: Option<u32>,
     pub metric6: Option<u32>,
+    pub wifi: Option<WifiInfo>,
+}
+
+/// Associated BSS as reported by nl80211.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WifiInfo {
+    pub ssid: Vec<u8>,
+    pub bssid: String,
+    pub frequency: u32,
+    pub signal_dbm: i32,
 }
 
 impl DeviceInfo {
@@ -214,6 +224,7 @@ impl DeviceInfo {
             gateway6: None,
             metric4: None,
             metric6: None,
+            wifi: None,
         }
     }
 
