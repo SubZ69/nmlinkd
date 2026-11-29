@@ -125,6 +125,16 @@ pub fn probe_result_to_connectivity(result: ProbeResult) -> u32 {
     }
 }
 
+/// Convert a signal level in dBm to a 0–100 quality, like NM's
+/// `nm_wifi_utils_level_to_quality()`: linear between -100 dBm (0%) and
+/// -40 dBm (100%). 0 dBm means "unknown" and maps to 0.
+pub fn dbm_to_strength(dbm: i32) -> u8 {
+    if dbm >= 0 {
+        return 0;
+    }
+    ((dbm.clamp(-100, -40) + 100) * 100 / 60) as u8
+}
+
 /// Map device type to NM connection type string.
 pub fn device_type_to_connection_type(device_type: u32) -> &'static str {
     match device_type {

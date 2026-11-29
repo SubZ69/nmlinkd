@@ -40,6 +40,11 @@ pub fn settings_path(ifindex: i32) -> OwnedObjectPath {
     nm_path("Settings", ifindex)
 }
 
+/// One AccessPoint object per Wi-Fi device: only the associated BSS is exposed.
+pub fn access_point_path(ifindex: i32) -> OwnedObjectPath {
+    nm_path("AccessPoint", ifindex)
+}
+
 static ROOT_PATH: LazyLock<OwnedObjectPath> =
     LazyLock::new(|| OwnedObjectPath::try_from("/").unwrap());
 
@@ -207,6 +212,13 @@ pub struct WifiInfo {
     pub bssid: String,
     pub frequency: u32,
     pub signal_dbm: i32,
+}
+
+impl WifiInfo {
+    /// Signal quality in percent, as exposed by `AccessPoint.Strength`.
+    pub fn strength(&self) -> u8 {
+        mapping::dbm_to_strength(self.signal_dbm)
+    }
 }
 
 impl DeviceInfo {

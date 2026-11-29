@@ -14,9 +14,12 @@ impl NmSettingsConnection {
     async fn get_settings(&self) -> HashMap<String, HashMap<String, Value<'_>>> {
         let mut settings = HashMap::new();
         let mut connection = HashMap::new();
-        let (iface_name, device_type) = self
+        let (iface_name, device_type, ssid) = self
             .state
-            .with_device(self.ifindex, |d| (d.name.clone(), d.device_type))
+            .with_device(self.ifindex, |d| {
+                let ssid = d.wifi.as_ref().map(|w| w.ssid.clone()).unwrap_or_default();
+                (d.name.clone(), d.device_type, ssid)
+            })
             .await
             .expect("device exists for active D-Bus path");
 
@@ -39,7 +42,7 @@ impl NmSettingsConnection {
                 // The ssid key must be present: a missing one yields a NULL
                 // GBytes in libnm and crashes gnome-control-center.
                 let mut wireless = HashMap::new();
-                wireless.insert("ssid".to_string(), Value::new(Vec::<u8>::new()));
+                wireless.insert("ssid".to_string(), Value::new(ssid));
                 wireless.insert("mode".to_string(), Value::new("infrastructure"));
                 settings.insert("802-11-wireless".to_string(), wireless);
             }

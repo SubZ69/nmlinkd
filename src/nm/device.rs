@@ -1,12 +1,14 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use tracing::warn;
 use zbus::Connection;
 use zbus::object_server::SignalEmitter;
-
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
 use crate::mapping::{nm_80211_mode, nm_device_state};
 use crate::nm::signals;
-use crate::state::{self, SharedState, SharedStateExt};
+use crate::state::{self, SharedState, SharedStateExt, WifiInfo};
 
 pub struct NmDevice {
     pub ifindex: i32,
@@ -51,8 +53,20 @@ impl NmDeviceWired {
 }
 
 pub struct NmDeviceWireless {
-    pub ifindex: i32,
-    pub state: SharedState,
+    ifindex: i32,
+    state: SharedState,
+    /// CLOCK_BOOTTIME ms of the last RequestScan, -1 if none.
+    last_scan: AtomicI64,
+}
+
+impl NmDeviceWireless {
+    pub fn new(ifindex: i32, state: SharedState) -> Self {
+        Self {
+            ifindex,
+            state,
+            last_scan: AtomicI64::new(-1),
+        }
+    }
 }
 
 /// Read-only Wi-Fi interface: nmlinkd mirrors the kernel and never scans or
@@ -83,13 +97,21 @@ impl NmDeviceWireless {
     }
 
     #[zbus(property)]
-    fn active_access_point(&self) -> OwnedObjectPath {
-        OwnedObjectPath::try_from("/").expect("valid root path")
+    async fn active_access_point(&self) -> OwnedObjectPath {
+        if self.is_associated().await {
+            state::access_point_path(self.ifindex)
+        } else {
+            state::root_path()
+        }
     }
 
     #[zbus(property)]
-    fn access_points(&self) -> Vec<OwnedObjectPath> {
-        Vec::new()
+    async fn access_points(&self) -> Vec<OwnedObjectPath> {
+        if self.is_associated().await {
+            vec![state::access_point_path(self.ifindex)]
+        } else {
+            Vec::new()
+        }
     }
 
     #[zbus(property)]
@@ -99,20 +121,120 @@ impl NmDeviceWireless {
 
     #[zbus(property)]
     fn last_scan(&self) -> i64 {
+        self.last_scan.load(Ordering::Relaxed)
+    }
+
+    async fn get_access_points(&self) -> Vec<OwnedObjectPath> {
+        self.access_points().await
+    }
+
+    async fn get_all_access_points(&self) -> Vec<OwnedObjectPath> {
+        self.access_points().await
+    }
+
+    /// Never scans: that is the Wi-Fi daemon's job. But clients wait for
+    /// `LastScan` to change to consider the scan finished (GNOME Shell polls
+    /// it forever, spinner included), so bump it to "now" and notify.
+    async fn request_scan(
+        &self,
+        _options: HashMap<String, OwnedValue>,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) {
+        if let Some(now) = boottime_ms() {
+            self.last_scan.store(now, Ordering::Relaxed);
+            if let Err(e) = self.last_scan_changed(&emitter).await {
+                warn!(ifindex = self.ifindex, "failed to emit LastScan change: {e}");
+            }
+        }
+    }
+}
+
+impl NmDeviceWireless {
+    async fn is_associated(&self) -> bool {
+        self.state
+            .with_device(self.ifindex, |d| d.wifi.is_some())
+            .await
+            .unwrap_or(false)
+    }
+}
+
+/// Milliseconds since boot, suspend included (CLOCK_BOOTTIME, as NM uses for
+/// `LastScan`), read from /proc/uptime.
+fn boottime_ms() -> Option<i64> {
+    let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
+    let secs: f64 = uptime.split_whitespace().next()?.parse().ok()?;
+    Some((secs * 1000.0) as i64)
+}
+
+/// The BSS a Wi-Fi device is associated with. Always registered alongside its
+/// device; only referenced by `ActiveAccessPoint` while associated.
+pub struct NmAccessPoint {
+    pub ifindex: i32,
+    pub state: SharedState,
+}
+
+impl NmAccessPoint {
+    async fn with_wifi<T: Default>(&self, f: impl FnOnce(&WifiInfo) -> T) -> T {
+        self.state
+            .with_device(self.ifindex, |d| d.wifi.as_ref().map(f))
+            .await
+            .flatten()
+            .unwrap_or_default()
+    }
+}
+
+#[zbus::interface(name = "org.freedesktop.NetworkManager.AccessPoint")]
+impl NmAccessPoint {
+    #[zbus(property)]
+    async fn ssid(&self) -> Vec<u8> {
+        self.with_wifi(|w| w.ssid.clone()).await
+    }
+
+    #[zbus(property)]
+    async fn strength(&self) -> u8 {
+        self.with_wifi(|w| w.strength()).await
+    }
+
+    #[zbus(property)]
+    async fn frequency(&self) -> u32 {
+        self.with_wifi(|w| w.frequency).await
+    }
+
+    #[zbus(property)]
+    async fn hw_address(&self) -> String {
+        self.with_wifi(|w| w.bssid.clone()).await
+    }
+
+    #[zbus(property)]
+    fn mode(&self) -> u32 {
+        nm_80211_mode::INFRA
+    }
+
+    #[zbus(property)]
+    fn max_bitrate(&self) -> u32 {
+        0
+    }
+
+    /// Security flags are unknown (we don't parse RSN/WPA IEs): report none.
+    #[zbus(property)]
+    fn flags(&self) -> u32 {
+        0
+    }
+
+    #[zbus(property)]
+    fn wpa_flags(&self) -> u32 {
+        0
+    }
+
+    #[zbus(property)]
+    fn rsn_flags(&self) -> u32 {
+        0
+    }
+
+    #[zbus(property)]
+    fn last_seen(&self) -> i32 {
         -1
     }
-
-    fn get_access_points(&self) -> Vec<OwnedObjectPath> {
-        self.access_points()
-    }
-
-    fn get_all_access_points(&self) -> Vec<OwnedObjectPath> {
-        self.access_points()
-    }
-
-    /// No-op: scanning is the Wi-Fi daemon's job. Returns success so libnm
-    /// (which calls this when the network menu opens) doesn't log errors.
-    fn request_scan(&self, _options: HashMap<String, OwnedValue>) {}
 }
 
 /// Stub interface — gnome-control-center requires it for NM_IS_DEVICE_WIREGUARD().
