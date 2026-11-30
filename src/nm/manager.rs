@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use tracing::warn;
+use tracing::{info, warn};
 use zbus::Connection;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::OwnedObjectPath;
@@ -8,6 +8,7 @@ use zbus::zvariant::OwnedObjectPath;
 use crate::mapping::{self, nm_device_state};
 use crate::netlink::queries;
 use crate::nm::signals;
+use crate::rfkill;
 use crate::state::{self, SharedState};
 
 pub struct NmManager {
@@ -36,11 +37,26 @@ impl NmManager {
         true
     }
 
-    /// Mirrors rfkill soft-block state. Read-only: nmlinkd never touches the
-    /// radio. GNOME Shell shows a disabled Wi-Fi icon if this is missing.
+    /// Mirrors rfkill soft-block state. GNOME Shell shows a disabled Wi-Fi
+    /// icon if this is missing.
     #[zbus(property)]
     async fn wireless_enabled(&self) -> bool {
         self.state.read().await.wlan_radio.enabled
+    }
+
+    /// GNOME's Wi-Fi toggle. Like NM, flips the rfkill soft block of all Wi-Fi
+    /// radios rather than touching links, which belong to the Wi-Fi daemon.
+    #[zbus(property)]
+    async fn set_wireless_enabled(&self, enabled: bool) -> zbus::fdo::Result<()> {
+        rfkill::set_wlan_enabled(enabled).map_err(|e| {
+            warn!(enabled, "failed to set Wi-Fi rfkill state: {e}");
+            zbus::fdo::Error::Failed(format!("Failed to change Wi-Fi radio state: {e}"))
+        })?;
+        info!(enabled, "wifi radio set by user");
+        // Applied synchronously by the kernel: update now so the
+        // PropertiesChanged zbus emits after this setter carries the new value.
+        self.state.write().await.wlan_radio.enabled = enabled;
+        Ok(())
     }
 
     /// Mirrors rfkill hard-block state.
@@ -208,6 +224,7 @@ impl NmManager {
 impl NmManager {
     /// Rolls back `user_activate_pending` on failure to avoid sticking in PREPARE.
     async fn start_user_activation(&self, ifindex: i32) -> zbus::fdo::Result<()> {
+        signals::reject_if_wifi(&self.state, ifindex).await?;
         let handle = {
             let mut state = self.state.write().await;
             state.user_activate_pending.insert(ifindex);

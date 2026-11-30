@@ -1,12 +1,17 @@
-//! Read-only view of the Wi-Fi radio state from rfkill (sysfs).
-//!
-//! nmlinkd never blocks/unblocks the radio: that is left to `rfkill` or the
-//! Wi-Fi daemon. We only mirror the current state on the NM Manager.
+//! Wi-Fi radio state from rfkill: read from sysfs, written through
+//! `/dev/rfkill` only when a client sets `WirelessEnabled` (GNOME's Wi-Fi
+//! toggle), like NM does.
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 
 const RFKILL_CLASS: &str = "/sys/class/rfkill";
+const RFKILL_DEV: &str = "/dev/rfkill";
+/// `RFKILL_TYPE_WLAN` from linux/rfkill.h.
+const RFKILL_TYPE_WLAN: u8 = 1;
+/// `RFKILL_OP_CHANGE_ALL` from linux/rfkill.h.
+const RFKILL_OP_CHANGE_ALL: u8 = 3;
 
 /// Wi-Fi radio state aggregated over all `wlan` rfkill switches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +54,20 @@ pub fn wlan_radio() -> WlanRadio {
     }
 
     radio
+}
+
+/// Soft-block or unblock every Wi-Fi radio, like NM's `_rfkill_update_system()`.
+/// The Wi-Fi daemon reacts to rfkill itself (powers down, reconnects on unblock).
+pub fn set_wlan_enabled(enabled: bool) -> std::io::Result<()> {
+    // struct rfkill_event (v1, 8 bytes): idx (ignored by CHANGE_ALL), type, op, soft, hard.
+    let mut event = [0u8; 8];
+    event[4] = RFKILL_TYPE_WLAN;
+    event[5] = RFKILL_OP_CHANGE_ALL;
+    event[6] = u8::from(!enabled);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(RFKILL_DEV)?
+        .write_all(&event)
 }
 
 fn read_attr(dir: &Path, name: &str) -> Option<String> {

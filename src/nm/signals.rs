@@ -6,7 +6,7 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
 
 use crate::mapping::{
     nm_active_connection_state, nm_active_connection_state_reason, nm_device_state,
-    nm_device_state_reason,
+    nm_device_state_reason, nm_device_type,
 };
 use crate::netlink::queries;
 use crate::rfkill::WlanRadio;
@@ -206,6 +206,7 @@ pub async fn start_user_deactivation(
     shared: &SharedState,
     ifindex: i32,
 ) -> zbus::fdo::Result<()> {
+    reject_if_wifi(shared, ifindex).await?;
     let (handle, transition) = {
         let mut state = shared.write().await;
         state.user_disconnect_pending.insert(ifindex);
@@ -238,6 +239,21 @@ pub async fn start_user_deactivation(
         return Err(zbus::fdo::Error::Failed(format!(
             "Failed to deactivate: {e}"
         )));
+    }
+    Ok(())
+}
+
+/// Wi-Fi links belong to the Wi-Fi daemon: bringing them up/down would fight it.
+/// The radio is toggled through `WirelessEnabled` (rfkill) instead.
+pub async fn reject_if_wifi(shared: &SharedState, ifindex: i32) -> zbus::fdo::Result<()> {
+    let is_wifi = shared
+        .with_device(ifindex, |d| d.device_type == nm_device_type::WIFI)
+        .await
+        .unwrap_or(false);
+    if is_wifi {
+        return Err(zbus::fdo::Error::NotSupported(
+            "Wi-Fi is managed by the Wi-Fi daemon; toggle WirelessEnabled instead".into(),
+        ));
     }
     Ok(())
 }
