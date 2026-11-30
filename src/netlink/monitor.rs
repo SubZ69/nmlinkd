@@ -9,7 +9,7 @@ use netlink_sys::AsyncSocket;
 use rtnetlink::constants::{
     RTMGRP_IPV4_IFADDR, RTMGRP_IPV4_ROUTE, RTMGRP_IPV6_IFADDR, RTMGRP_IPV6_ROUTE, RTMGRP_LINK,
 };
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, MissedTickBehavior, sleep_until};
 use tracing::{debug, info, warn};
 use zbus::Connection;
 
@@ -17,11 +17,13 @@ use crate::Result;
 use crate::connectivity;
 use crate::mapping;
 use crate::nm;
+use crate::rfkill;
 use crate::state::SharedState;
 
 use super::queries;
 
 const DEBOUNCE_DURATION: Duration = Duration::from_millis(50);
+const WIFI_POLL_INTERVAL: Duration = Duration::from_secs(6);
 
 /// Accumulated netlink events during a debounce window.
 #[derive(Default)]
@@ -71,6 +73,7 @@ pub async fn run(nm_conn: Connection, shared: SharedState) -> Result<()> {
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
 
     tokio::select! {
+        () = poll_wifi(nm_conn.clone(), shared.clone()) => {}
         result = watch_netlink(nm_conn, shared) => {
             match result {
                 Ok(()) => warn!("netlink watcher exited normally"),
@@ -86,6 +89,30 @@ pub async fn run(nm_conn: Connection, shared: SharedState) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Periodically refresh Wi-Fi info (signal, bitrate, roaming) and rfkill state.
+async fn poll_wifi(nm_conn: Connection, shared: SharedState) {
+    let mut interval = tokio::time::interval(WIFI_POLL_INTERVAL);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        refresh_wifi(&nm_conn, &shared).await;
+    }
+}
+
+/// Re-read rfkill and the associated BSS of every Wi-Fi device, and notify what changed.
+async fn refresh_wifi(nm_conn: &Connection, shared: &SharedState) {
+    let radio = rfkill::wlan_radio();
+    let old_radio = std::mem::replace(&mut shared.write().await.wlan_radio, radio);
+    if old_radio != radio {
+        info!(?radio, "wifi radio state changed");
+        nm::signals::notify_wireless_enabled_changed(nm_conn, radio).await;
+    }
+
+    for ifindex in super::refresh_wifi_info(shared).await {
+        nm::signals::notify_wifi_changed(nm_conn, shared, ifindex).await;
+    }
 }
 
 /// Watch for netlink events (address/route/link changes) with debouncing.
@@ -153,6 +180,21 @@ async fn process_batch(nm_conn: &Connection, shared: &SharedState, pending: Pend
 
     for link_msg in pending.new_links.values() {
         let _ = handle_new_link(nm_conn, shared, link_msg).await;
+    }
+
+    // (Dis)association and rfkill toggle the link: refresh now rather than at
+    // the next poll.
+    let wifi_link_changed = {
+        let state = shared.read().await;
+        pending.new_links.keys().any(|i| {
+            state
+                .devices
+                .get(i)
+                .is_some_and(|d| d.device_type == mapping::nm_device_type::WIFI)
+        })
+    };
+    if wifi_link_changed {
+        refresh_wifi(nm_conn, shared).await;
     }
 
     let mut ip_config_notify: HashSet<i32> = HashSet::new();

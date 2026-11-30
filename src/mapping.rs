@@ -125,14 +125,21 @@ pub fn probe_result_to_connectivity(result: ProbeResult) -> u32 {
     }
 }
 
-/// Convert a signal level in dBm to a 0–100 quality, like NM's
+/// Convert a scan-result signal level in dBm to a 0–100 quality, like NM's
 /// `nm_wifi_utils_level_to_quality()`: linear between -100 dBm (0%) and
 /// -40 dBm (100%). 0 dBm means "unknown" and maps to 0.
-pub fn dbm_to_strength(dbm: i32) -> u8 {
+pub fn scan_dbm_to_strength(dbm: i32) -> u8 {
     if dbm >= 0 {
         return 0;
     }
     ((dbm.clamp(-100, -40) + 100) * 100 / 60) as u8
+}
+
+/// Convert the live station signal in dBm to a 0–100 quality, like NM's
+/// `nl80211_xbm_to_percent()`: linear between -90 dBm (30%) and -20 dBm (100%),
+/// i.e. `dBm + 120`.
+pub fn station_dbm_to_strength(dbm: i32) -> u8 {
+    (dbm.clamp(-90, -20) + 120) as u8
 }
 
 /// Map device type to NM connection type string.

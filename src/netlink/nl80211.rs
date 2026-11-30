@@ -1,14 +1,19 @@
 //! Read-only Wi-Fi information via nl80211.
 //!
-//! Only reads the kernel's cached BSS table (`NL80211_CMD_GET_SCAN` dump):
-//! never triggers a scan or changes anything. Scanning and association belong
-//! to the Wi-Fi daemon (iwd, wpa_supplicant).
+//! Only reads kernel state: the cached BSS table (`NL80211_CMD_GET_SCAN` dump)
+//! for SSID/BSSID/frequency, and the station entry (`NL80211_CMD_GET_STATION`)
+//! for live signal and bitrate, like NM's periodic update. Never triggers a
+//! scan or changes anything: that belongs to the Wi-Fi daemon (iwd,
+//! wpa_supplicant).
 
 use futures::TryStreamExt;
 use tracing::{debug, warn};
-use wl_nl80211::{Nl80211Attr, Nl80211BssInfo, Nl80211Error, Nl80211Handle};
+use wl_nl80211::{
+    Nl80211Attr, Nl80211BssInfo, Nl80211Error, Nl80211Handle, Nl80211RateInfo, Nl80211StationInfo,
+};
 
 use super::queries::format_mac;
+use crate::mapping;
 use crate::state::WifiInfo;
 
 const NL80211_BSS_STATUS_ASSOCIATED: u32 = 1;
@@ -23,7 +28,7 @@ pub async fn query_wifi_info(ifindex: u32) -> Option<WifiInfo> {
         .ok()?;
     let conn_task = tokio::spawn(conn);
 
-    let info = associated_bss(handle, ifindex)
+    let info = query(&handle, ifindex)
         .await
         .map_err(|e| warn!(ifindex, "nl80211: scan dump failed: {e}"))
         .ok()
@@ -34,8 +39,37 @@ pub async fn query_wifi_info(ifindex: u32) -> Option<WifiInfo> {
     info
 }
 
+async fn query(handle: &Nl80211Handle, ifindex: u32) -> Result<Option<WifiInfo>, Nl80211Error> {
+    // Station first: the BSS dump below stops early, leaving its stream undrained.
+    let station = station_info(handle, ifindex).await?;
+    let mut info = associated_bss(handle, ifindex).await?;
+    if let (Some(info), Some(station)) = (&mut info, station) {
+        apply_station_info(&station, info);
+    }
+    Ok(info)
+}
+
+/// The station entry of the AP we're associated with.
+async fn station_info(
+    handle: &Nl80211Handle,
+    ifindex: u32,
+) -> Result<Option<Vec<Nl80211StationInfo>>, Nl80211Error> {
+    let mut station = None;
+    let mut dump = handle.station().dump(ifindex).execute().await;
+    while let Some(msg) = dump.try_next().await? {
+        for attr in msg.payload.attributes {
+            if let Nl80211Attr::StationInfo(info) = attr
+                && station.is_none()
+            {
+                station = Some(info);
+            }
+        }
+    }
+    Ok(station)
+}
+
 async fn associated_bss(
-    handle: Nl80211Handle,
+    handle: &Nl80211Handle,
     ifindex: u32,
 ) -> Result<Option<WifiInfo>, Nl80211Error> {
     let mut dump = handle.scan().dump(ifindex).execute().await;
@@ -57,8 +91,11 @@ fn wifi_info_from_bss(bss: &[Nl80211BssInfo]) -> WifiInfo {
         match attr {
             Nl80211BssInfo::Bssid(mac) => info.bssid = format_mac(mac),
             Nl80211BssInfo::Frequency(mhz) => info.frequency = *mhz,
-            // mBm = 1/100 dBm
-            Nl80211BssInfo::SignalMbm(mbm) => info.signal_dbm = mbm / 100,
+            // mBm = 1/100 dBm. Only refreshed by scans: overridden by the
+            // station's live signal when available.
+            Nl80211BssInfo::SignalMbm(mbm) => {
+                info.strength = mapping::scan_dbm_to_strength(mbm / 100);
+            }
             Nl80211BssInfo::RawInformationElements(ies) => {
                 info.ssid = ssid_from_ies(ies).unwrap_or_default();
             }
@@ -66,6 +103,37 @@ fn wifi_info_from_bss(bss: &[Nl80211BssInfo]) -> WifiInfo {
         }
     }
     info
+}
+
+/// Live signal and TX bitrate, as NM's `wifi_nl80211_get_station()` reads them.
+fn apply_station_info(station: &[Nl80211StationInfo], info: &mut WifiInfo) {
+    let mut signal = None;
+    let mut beacon_signal = None;
+    for attr in station {
+        match attr {
+            Nl80211StationInfo::Signal(dbm) => signal = Some(*dbm),
+            Nl80211StationInfo::BeaconSignalAvg(dbm) => beacon_signal = Some(*dbm),
+            Nl80211StationInfo::TxBitrate(rate) => info.bitrate = bitrate_kbps(rate),
+            _ => {}
+        }
+    }
+    if let Some(dbm) = signal.or(beacon_signal) {
+        info.strength = mapping::station_dbm_to_strength(dbm.into());
+    }
+}
+
+/// Both bitrate attributes are in 100 kbit/s; the 32-bit one supersedes the
+/// 16-bit one, which overflows on fast links.
+fn bitrate_kbps(rate: &[Nl80211RateInfo]) -> u32 {
+    let mut bitrate = 0;
+    for attr in rate {
+        match attr {
+            Nl80211RateInfo::Bitrate32(v) => return v * 100,
+            Nl80211RateInfo::Bitrate(v) => bitrate = u32::from(*v) * 100,
+            _ => {}
+        }
+    }
+    bitrate
 }
 
 /// Extract the raw SSID from 802.11 information elements.

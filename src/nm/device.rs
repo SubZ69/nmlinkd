@@ -92,8 +92,11 @@ impl NmDeviceWireless {
     }
 
     #[zbus(property)]
-    fn bitrate(&self) -> u32 {
-        0
+    async fn bitrate(&self) -> u32 {
+        self.state
+            .with_device(self.ifindex, |d| d.wifi.as_ref().map_or(0, |w| w.bitrate))
+            .await
+            .unwrap_or(0)
     }
 
     #[zbus(property)]
@@ -192,7 +195,7 @@ impl NmAccessPoint {
 
     #[zbus(property)]
     async fn strength(&self) -> u8 {
-        self.with_wifi(|w| w.strength()).await
+        self.with_wifi(|w| w.strength).await
     }
 
     #[zbus(property)]

@@ -4,13 +4,13 @@ pub mod queries;
 
 use futures::TryStreamExt;
 use netlink_packet_route::link::{InfoKind, LinkAttribute, LinkInfo};
-use tracing::info;
+use tracing::{debug, info};
 
 use netlink_packet_route::link::LinkMessage;
 
 use crate::Result;
 use crate::mapping;
-use crate::state::{DeviceInfo, SharedState};
+use crate::state::{self, DeviceInfo, SharedState};
 
 /// Build a DeviceInfo from a netlink LinkMessage, or None if the interface should be ignored.
 pub fn device_from_link_msg(msg: &LinkMessage) -> Option<DeviceInfo> {
@@ -132,31 +132,43 @@ pub async fn load_initial_state(shared: &SharedState) -> Result<()> {
     }
 
     refresh_wifi_info(shared).await;
+    shared.write().await.wlan_radio = crate::rfkill::wlan_radio();
 
     Ok(())
 }
 
 /// Query nl80211 for every Wi-Fi device and store the associated BSS.
+/// Devices without a link (below IP_CONFIG) can't be associated: not queried.
 /// Returns the ifindexes whose Wi-Fi info changed.
 pub async fn refresh_wifi_info(shared: &SharedState) -> Vec<i32> {
-    let wifi_devices: Vec<i32> = shared
+    let wifi_devices: Vec<(i32, bool)> = shared
         .read()
         .await
         .devices
         .values()
         .filter(|d| d.device_type == mapping::nm_device_type::WIFI)
-        .map(|d| d.ifindex)
+        .map(|d| (d.ifindex, d.nm_state >= mapping::nm_device_state::IP_CONFIG))
         .collect();
 
     let mut changed = Vec::new();
-    for ifindex in wifi_devices {
-        let info = nl80211::query_wifi_info(ifindex as u32).await;
+    for (ifindex, has_link) in wifi_devices {
+        let info = if has_link {
+            nl80211::query_wifi_info(ifindex as u32).await
+        } else {
+            None
+        };
 
         let mut state = shared.write().await;
         if let Some(dev) = state.devices.get_mut(&ifindex)
             && dev.wifi != info
         {
-            info!(ifindex, iface = %dev.name, ?info, "wifi info updated");
+            // Signal/bitrate change every few seconds: only log (re)associations loudly.
+            let bss = |w: &Option<state::WifiInfo>| w.as_ref().map(|w| w.bssid.clone());
+            if bss(&dev.wifi) != bss(&info) {
+                info!(ifindex, iface = %dev.name, ?info, "wifi association changed");
+            } else {
+                debug!(ifindex, iface = %dev.name, ?info, "wifi info updated");
+            }
             dev.wifi = info;
             changed.push(ifindex);
         }

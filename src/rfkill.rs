@@ -17,13 +17,19 @@ pub struct WlanRadio {
     pub hw_enabled: bool,
 }
 
+impl Default for WlanRadio {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hw_enabled: true,
+        }
+    }
+}
+
 /// Read the current Wi-Fi radio state. Without any `wlan` switch, the radio
 /// is reported as enabled.
 pub fn wlan_radio() -> WlanRadio {
-    let mut radio = WlanRadio {
-        enabled: true,
-        hw_enabled: true,
-    };
+    let mut radio = WlanRadio::default();
 
     let Ok(entries) = fs::read_dir(RFKILL_CLASS) else {
         return radio;

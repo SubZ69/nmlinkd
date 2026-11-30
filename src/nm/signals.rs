@@ -9,11 +9,14 @@ use crate::mapping::{
     nm_device_state_reason,
 };
 use crate::netlink::queries;
-use crate::state::{self, SharedState};
+use crate::rfkill::WlanRadio;
+use crate::state::{self, SharedState, SharedStateExt};
 
 const NM_IFACE: &str = "org.freedesktop.NetworkManager";
 const NM_DEVICE_IFACE: &str = "org.freedesktop.NetworkManager.Device";
 const NM_AC_IFACE: &str = "org.freedesktop.NetworkManager.Connection.Active";
+const NM_WIRELESS_IFACE: &str = "org.freedesktop.NetworkManager.Device.Wireless";
+const NM_AP_IFACE: &str = "org.freedesktop.NetworkManager.AccessPoint";
 
 /// Emit a PropertiesChanged signal with a mix of changed and invalidated properties.
 async fn emit_properties_changed(
@@ -287,5 +290,54 @@ pub async fn notify_device_removed(nm_conn: &Connection, ifindex: i32) {
             super::manager::NmManager::device_removed(iface.signal_emitter(), dev_path).await
     {
         warn!("failed to emit Manager.DeviceRemoved: {e}");
+    }
+}
+
+/// Notify D-Bus clients that the Wi-Fi radio (rfkill) state changed.
+pub async fn notify_wireless_enabled_changed(nm_conn: &Connection, radio: WlanRadio) {
+    let Ok(path) = ObjectPath::try_from("/org/freedesktop/NetworkManager") else {
+        return;
+    };
+    let mut changed: HashMap<&str, Value> = HashMap::new();
+    changed.insert("WirelessEnabled", Value::Bool(radio.enabled));
+    changed.insert("WirelessHardwareEnabled", Value::Bool(radio.hw_enabled));
+    emit_properties_changed(nm_conn, path, NM_IFACE, changed, &[]).await;
+}
+
+/// Notify D-Bus clients that a Wi-Fi device's associated BSS changed
+/// (association, roaming, signal or bitrate). The AccessPoint is updated
+/// before the device points to it.
+pub async fn notify_wifi_changed(nm_conn: &Connection, shared: &SharedState, ifindex: i32) {
+    let Some(wifi) = shared.with_device(ifindex, |d| d.wifi.clone()).await else {
+        return;
+    };
+
+    let ap_path = state::access_point_path(ifindex);
+    if let Some(w) = &wifi
+        && let Ok(path) = ObjectPath::try_from(ap_path.as_str())
+    {
+        let mut changed: HashMap<&str, Value> = HashMap::new();
+        changed.insert("Ssid", Value::from(w.ssid.clone()));
+        changed.insert("Strength", Value::U8(w.strength));
+        changed.insert("Frequency", Value::U32(w.frequency));
+        changed.insert("HwAddress", Value::from(w.bssid.clone()));
+        emit_properties_changed(nm_conn, path, NM_AP_IFACE, changed, &[]).await;
+    }
+
+    let (active_ap, aps) = if wifi.is_some() {
+        (ap_path.clone(), vec![ap_path])
+    } else {
+        (state::root_path(), Vec::new())
+    };
+    let dev_path = state::device_path(ifindex);
+    if let Ok(path) = ObjectPath::try_from(dev_path.as_str()) {
+        let mut changed: HashMap<&str, Value> = HashMap::new();
+        changed.insert("ActiveAccessPoint", Value::ObjectPath(active_ap.into()));
+        changed.insert("AccessPoints", Value::from(aps));
+        changed.insert(
+            "Bitrate",
+            Value::U32(wifi.as_ref().map_or(0, |w| w.bitrate)),
+        );
+        emit_properties_changed(nm_conn, path, NM_WIRELESS_IFACE, changed, &[]).await;
     }
 }

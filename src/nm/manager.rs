@@ -8,7 +8,6 @@ use zbus::zvariant::OwnedObjectPath;
 use crate::mapping::{self, nm_device_state};
 use crate::netlink::queries;
 use crate::nm::signals;
-use crate::rfkill;
 use crate::state::{self, SharedState};
 
 pub struct NmManager {
@@ -40,14 +39,14 @@ impl NmManager {
     /// Mirrors rfkill soft-block state. Read-only: nmlinkd never touches the
     /// radio. GNOME Shell shows a disabled Wi-Fi icon if this is missing.
     #[zbus(property)]
-    fn wireless_enabled(&self) -> bool {
-        rfkill::wlan_radio().enabled
+    async fn wireless_enabled(&self) -> bool {
+        self.state.read().await.wlan_radio.enabled
     }
 
     /// Mirrors rfkill hard-block state.
     #[zbus(property)]
-    fn wireless_hardware_enabled(&self) -> bool {
-        rfkill::wlan_radio().hw_enabled
+    async fn wireless_hardware_enabled(&self) -> bool {
+        self.state.read().await.wlan_radio.hw_enabled
     }
 
     #[zbus(property)]

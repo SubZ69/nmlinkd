@@ -94,6 +94,8 @@ pub struct AppState {
     pub netlink_handle: Option<rtnetlink::Handle>,
     pub user_disconnect_pending: HashSet<i32>,
     pub user_activate_pending: HashSet<i32>,
+    /// Last rfkill state read, exposed as `WirelessEnabled`/`WirelessHardwareEnabled`.
+    pub wlan_radio: crate::rfkill::WlanRadio,
 }
 
 impl Default for AppState {
@@ -111,6 +113,7 @@ impl Default for AppState {
             netlink_handle: None,
             user_disconnect_pending: HashSet::new(),
             user_activate_pending: HashSet::new(),
+            wlan_radio: crate::rfkill::WlanRadio::default(),
         }
     }
 }
@@ -216,14 +219,8 @@ pub struct WifiInfo {
     pub ssid: Vec<u8>,
     pub bssid: String,
     pub frequency: u32,
-    pub signal_dbm: i32,
-}
-
-impl WifiInfo {
-    /// Signal quality in percent, as exposed by `AccessPoint.Strength`.
-    pub fn strength(&self) -> u8 {
-        mapping::dbm_to_strength(self.signal_dbm)
-    }
+    pub strength: u8,
+    pub bitrate: u32,
 }
 
 impl DeviceInfo {
