@@ -114,9 +114,18 @@ pub async fn notify_device_state_changed(
     old_state: u32,
 ) {
     // Keep the flag set across DEACTIVATING; consume it once we land at or below DISCONNECTED.
-    let reason = if shared.read().await.user_disconnect_pending.contains(&ifindex) {
+    let reason = if shared
+        .read()
+        .await
+        .user_disconnect_pending
+        .contains(&ifindex)
+    {
         if new_state <= nm_device_state::DISCONNECTED {
-            shared.write().await.user_disconnect_pending.remove(&ifindex);
+            shared
+                .write()
+                .await
+                .user_disconnect_pending
+                .remove(&ifindex);
         }
         nm_device_state_reason::USER_REQUESTED
     } else {
@@ -281,13 +290,26 @@ pub async fn notify_device_ip_config_changed(nm_conn: &Connection, ifindex: i32)
 pub async fn notify_device_added(nm_conn: &Connection, ifindex: i32) {
     let dev_path = state::device_path(ifindex);
 
-    if let Ok(path) = ObjectPath::try_from("/org/freedesktop/NetworkManager")
-        && let Ok(iface) = nm_conn
-            .object_server()
-            .interface::<_, super::manager::NmManager>(path)
-            .await
-        && let Err(e) =
-            super::manager::NmManager::device_added(iface.signal_emitter(), dev_path).await
+    let Ok(path) = ObjectPath::try_from("/org/freedesktop/NetworkManager") else {
+        return;
+    };
+    let Ok(iface) = nm_conn
+        .object_server()
+        .interface::<_, super::manager::NmManager>(path)
+        .await
+    else {
+        return;
+    };
+    // libnm builds its device list from the Devices property, not this signal.
+    if let Err(e) = iface
+        .get()
+        .await
+        .devices_changed(iface.signal_emitter())
+        .await
+    {
+        warn!("failed to emit Manager.Devices change: {e}");
+    }
+    if let Err(e) = super::manager::NmManager::device_added(iface.signal_emitter(), dev_path).await
     {
         warn!("failed to emit Manager.DeviceAdded: {e}");
     }
@@ -297,13 +319,27 @@ pub async fn notify_device_added(nm_conn: &Connection, ifindex: i32) {
 pub async fn notify_device_removed(nm_conn: &Connection, ifindex: i32) {
     let dev_path = state::device_path(ifindex);
 
-    if let Ok(path) = ObjectPath::try_from("/org/freedesktop/NetworkManager")
-        && let Ok(iface) = nm_conn
-            .object_server()
-            .interface::<_, super::manager::NmManager>(path)
-            .await
-        && let Err(e) =
-            super::manager::NmManager::device_removed(iface.signal_emitter(), dev_path).await
+    let Ok(path) = ObjectPath::try_from("/org/freedesktop/NetworkManager") else {
+        return;
+    };
+    let Ok(iface) = nm_conn
+        .object_server()
+        .interface::<_, super::manager::NmManager>(path)
+        .await
+    else {
+        return;
+    };
+    // libnm builds its device list from the Devices property, not this signal.
+    if let Err(e) = iface
+        .get()
+        .await
+        .devices_changed(iface.signal_emitter())
+        .await
+    {
+        warn!("failed to emit Manager.Devices change: {e}");
+    }
+    if let Err(e) =
+        super::manager::NmManager::device_removed(iface.signal_emitter(), dev_path).await
     {
         warn!("failed to emit Manager.DeviceRemoved: {e}");
     }
