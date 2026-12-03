@@ -358,7 +358,7 @@ pub async fn notify_wireless_enabled_changed(nm_conn: &Connection, radio: WlanRa
 
 /// Notify D-Bus clients that a Wi-Fi device's associated BSS changed
 /// (association, roaming, signal or bitrate). The AccessPoint is updated
-/// before the device points to it.
+/// before the device and active connection point to it.
 pub async fn notify_wifi_changed(nm_conn: &Connection, shared: &SharedState, ifindex: i32) {
     let Some(wifi) = shared.with_device(ifindex, |d| d.wifi.clone()).await else {
         return;
@@ -384,12 +384,22 @@ pub async fn notify_wifi_changed(nm_conn: &Connection, shared: &SharedState, ifi
     let dev_path = state::device_path(ifindex);
     if let Ok(path) = ObjectPath::try_from(dev_path.as_str()) {
         let mut changed: HashMap<&str, Value> = HashMap::new();
-        changed.insert("ActiveAccessPoint", Value::ObjectPath(active_ap.into()));
+        changed.insert(
+            "ActiveAccessPoint",
+            Value::ObjectPath(active_ap.clone().into()),
+        );
         changed.insert("AccessPoints", Value::from(aps));
         changed.insert(
             "Bitrate",
             Value::U32(wifi.as_ref().map_or(0, |w| w.bitrate)),
         );
         emit_properties_changed(nm_conn, path, NM_WIRELESS_IFACE, changed, &[]).await;
+    }
+
+    let ac_path = state::active_connection_path(ifindex);
+    if let Ok(path) = ObjectPath::try_from(ac_path.as_str()) {
+        let mut changed: HashMap<&str, Value> = HashMap::new();
+        changed.insert("SpecificObject", Value::ObjectPath(active_ap.into()));
+        emit_properties_changed(nm_conn, path, NM_AC_IFACE, changed, &[]).await;
     }
 }
