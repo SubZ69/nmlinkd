@@ -48,11 +48,7 @@ impl NmManager {
     /// radios rather than touching links, which belong to the Wi-Fi daemon.
     #[zbus(property)]
     async fn set_wireless_enabled(&self, enabled: bool) -> zbus::fdo::Result<()> {
-        rfkill::set_wlan_enabled(enabled).map_err(|e| {
-            warn!(enabled, "failed to set Wi-Fi rfkill state: {e}");
-            zbus::fdo::Error::Failed(format!("Failed to change Wi-Fi radio state: {e}"))
-        })?;
-        info!(enabled, "wifi radio set by user");
+        set_wifi_radio(enabled)?;
         // Applied synchronously by the kernel: update now so the
         // PropertiesChanged zbus emits after this setter carries the new value.
         self.state.write().await.wlan_radio.enabled = enabled;
@@ -221,10 +217,24 @@ impl NmManager {
     ) -> zbus::Result<()>;
 }
 
+/// Turn the Wi-Fi radio on/off through rfkill. Backs the Wi-Fi toggle and
+/// Connect/Disconnect on Wi-Fi devices: like for Ethernet, nmlinkd's control
+/// is on/off only, network selection belongs to the Wi-Fi daemon.
+pub fn set_wifi_radio(enabled: bool) -> zbus::fdo::Result<()> {
+    rfkill::set_wlan_enabled(enabled).map_err(|e| {
+        warn!(enabled, "failed to set Wi-Fi rfkill state: {e}");
+        zbus::fdo::Error::Failed(format!("Failed to change Wi-Fi radio state: {e}"))
+    })?;
+    info!(enabled, "wifi radio set by user");
+    Ok(())
+}
+
 impl NmManager {
     /// Rolls back `user_activate_pending` on failure to avoid sticking in PREPARE.
     async fn start_user_activation(&self, ifindex: i32) -> zbus::fdo::Result<()> {
-        signals::reject_if_wifi(&self.state, ifindex).await?;
+        if signals::is_wifi(&self.state, ifindex).await {
+            return set_wifi_radio(true);
+        }
         let handle = {
             let mut state = self.state.write().await;
             state.user_activate_pending.insert(ifindex);

@@ -215,7 +215,9 @@ pub async fn start_user_deactivation(
     shared: &SharedState,
     ifindex: i32,
 ) -> zbus::fdo::Result<()> {
-    reject_if_wifi(shared, ifindex).await?;
+    if is_wifi(shared, ifindex).await {
+        return super::manager::set_wifi_radio(false);
+    }
     let (handle, transition) = {
         let mut state = shared.write().await;
         state.user_disconnect_pending.insert(ifindex);
@@ -252,19 +254,13 @@ pub async fn start_user_deactivation(
     Ok(())
 }
 
-/// Wi-Fi links belong to the Wi-Fi daemon: bringing them up/down would fight it.
-/// The radio is toggled through `WirelessEnabled` (rfkill) instead.
-pub async fn reject_if_wifi(shared: &SharedState, ifindex: i32) -> zbus::fdo::Result<()> {
-    let is_wifi = shared
+/// Wi-Fi links belong to the Wi-Fi daemon: bringing them up/down would fight it,
+/// so Connect/Disconnect on a Wi-Fi device switch the radio (rfkill) instead.
+pub async fn is_wifi(shared: &SharedState, ifindex: i32) -> bool {
+    shared
         .with_device(ifindex, |d| d.device_type == nm_device_type::WIFI)
         .await
-        .unwrap_or(false);
-    if is_wifi {
-        return Err(zbus::fdo::Error::NotSupported(
-            "Wi-Fi is managed by the Wi-Fi daemon; toggle WirelessEnabled instead".into(),
-        ));
-    }
-    Ok(())
+        .unwrap_or(false)
 }
 
 /// Notify D-Bus clients that IP config changed on a device.
