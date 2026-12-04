@@ -139,8 +139,8 @@ pub async fn load_initial_state(shared: &SharedState) -> Result<()> {
 
 /// Query nl80211 for every Wi-Fi device and store the associated BSS.
 /// Devices without a link (below IP_CONFIG) can't be associated: not queried.
-/// Returns the ifindexes whose Wi-Fi info changed.
-pub async fn refresh_wifi_info(shared: &SharedState) -> Vec<i32> {
+/// Returns the ifindexes whose Wi-Fi info changed, with whether the SSID did.
+pub async fn refresh_wifi_info(shared: &SharedState) -> Vec<(i32, bool)> {
     let wifi_devices: Vec<(i32, bool)> = shared
         .read()
         .await
@@ -175,8 +175,10 @@ pub async fn refresh_wifi_info(shared: &SharedState) -> Vec<i32> {
             } else {
                 debug!(ifindex, iface = %dev.name, ?info, "wifi info updated");
             }
+            let ssid = |w: &Option<state::WifiInfo>| w.as_ref().map(|w| w.ssid.clone());
+            let ssid_changed = ssid(&dev.wifi) != ssid(&info);
             dev.wifi = info;
-            changed.push(ifindex);
+            changed.push((ifindex, ssid_changed));
         }
     }
     changed

@@ -355,6 +355,22 @@ pub async fn notify_wireless_enabled_changed(nm_conn: &Connection, radio: WlanRa
 /// Notify D-Bus clients that a Wi-Fi device's associated BSS changed
 /// (association, roaming, signal or bitrate). The AccessPoint is updated
 /// before the device and active connection point to it.
+/// Notify that a device's connection settings changed (the Wi-Fi SSID), so
+/// libnm calls GetSettings again: without it, it keeps the SSID it first saw
+/// and can't match the connection to the access point.
+pub async fn notify_settings_updated(nm_conn: &Connection, ifindex: i32) {
+    let path = state::settings_path(ifindex);
+    if let Ok(iface) = nm_conn
+        .object_server()
+        .interface::<_, super::settings_connection::NmSettingsConnection>(path.as_ref())
+        .await
+        && let Err(e) =
+            super::settings_connection::NmSettingsConnection::updated(iface.signal_emitter()).await
+    {
+        warn!(ifindex, "failed to emit Settings.Connection.Updated: {e}");
+    }
+}
+
 pub async fn notify_wifi_changed(nm_conn: &Connection, shared: &SharedState, ifindex: i32) {
     let Some(wifi) = shared.with_device(ifindex, |d| d.wifi.clone()).await else {
         return;

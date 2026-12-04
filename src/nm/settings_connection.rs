@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use zbus::object_server::SignalEmitter;
 use zbus::zvariant::Value;
 
 use crate::mapping::{self, nm_device_type};
@@ -68,4 +69,8 @@ impl NmSettingsConnection {
     fn filename(&self) -> String {
         String::new()
     }
+
+    /// Settings changed: libnm caches GetSettings and only calls it again on this.
+    #[zbus(signal)]
+    pub async fn updated(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
