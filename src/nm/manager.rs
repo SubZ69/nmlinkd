@@ -123,16 +123,17 @@ impl NmManager {
 
     async fn get_permissions(&self) -> HashMap<String, String> {
         let mut perms = HashMap::new();
-        perms.insert(
-            "org.freedesktop.NetworkManager.network-control".to_string(),
-            "yes".to_string(),
-        );
+        for key in [
+            "org.freedesktop.NetworkManager.network-control",
+            "org.freedesktop.NetworkManager.enable-disable-wifi",
+        ] {
+            perms.insert(key.to_string(), "yes".to_string());
+        }
         for key in [
             "org.freedesktop.NetworkManager.checkpoint-rollback",
             "org.freedesktop.NetworkManager.enable-disable-connectivity-check",
             "org.freedesktop.NetworkManager.enable-disable-network",
             "org.freedesktop.NetworkManager.enable-disable-statistics",
-            "org.freedesktop.NetworkManager.enable-disable-wifi",
             "org.freedesktop.NetworkManager.enable-disable-wimax",
             "org.freedesktop.NetworkManager.enable-disable-wwan",
             "org.freedesktop.NetworkManager.reload",
