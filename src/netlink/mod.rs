@@ -153,15 +153,21 @@ pub async fn refresh_wifi_info(shared: &SharedState) -> Vec<i32> {
     let mut changed = Vec::new();
     for (ifindex, has_link) in wifi_devices {
         let info = if has_link {
-            nl80211::query_wifi_info(ifindex as u32).await
+            match nl80211::query_wifi_info(ifindex as u32).await {
+                Some(info) => info,
+                None => continue, // query failed: keep the previous info
+            }
         } else {
             None
         };
 
         let mut state = shared.write().await;
-        if let Some(dev) = state.devices.get_mut(&ifindex)
-            && dev.wifi != info
-        {
+        let Some(dev) = state.devices.get_mut(&ifindex) else {
+            continue;
+        };
+        // The link may have gone down while nl80211 was queried.
+        let info = info.filter(|_| dev.nm_state >= mapping::nm_device_state::IP_CONFIG);
+        if dev.wifi != info {
             // Signal/bitrate change every few seconds: only log (re)associations loudly.
             let bss = |w: &Option<state::WifiInfo>| w.as_ref().map(|w| w.bssid.clone());
             if bss(&dev.wifi) != bss(&info) {

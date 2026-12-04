@@ -20,9 +20,10 @@ const NL80211_BSS_STATUS_ASSOCIATED: u32 = 1;
 /// Information element ID for the SSID.
 const IE_SSID: u8 = 0;
 
-/// Query the BSS the interface is associated with. Returns `None` when not
-/// associated or on error.
-pub async fn query_wifi_info(ifindex: u32) -> Option<WifiInfo> {
+/// Query the BSS the interface is associated with: `Some(None)` when not
+/// associated, `None` when the query failed (the caller keeps what it had,
+/// a transient error must not look like a disassociation).
+pub async fn query_wifi_info(ifindex: u32) -> Option<Option<WifiInfo>> {
     let (conn, handle, _) = wl_nl80211::new_connection()
         .map_err(|e| warn!("nl80211: connection failed: {e}"))
         .ok()?;
@@ -30,9 +31,8 @@ pub async fn query_wifi_info(ifindex: u32) -> Option<WifiInfo> {
 
     let info = query(&handle, ifindex)
         .await
-        .map_err(|e| warn!(ifindex, "nl80211: scan dump failed: {e}"))
-        .ok()
-        .flatten();
+        .map_err(|e| warn!(ifindex, "nl80211: BSS dump failed: {e}"))
+        .ok();
     conn_task.abort();
 
     debug!(ifindex, ?info, "nl80211: associated BSS");
@@ -41,7 +41,11 @@ pub async fn query_wifi_info(ifindex: u32) -> Option<WifiInfo> {
 
 async fn query(handle: &Nl80211Handle, ifindex: u32) -> Result<Option<WifiInfo>, Nl80211Error> {
     // Station first: the BSS dump below stops early, leaving its stream undrained.
-    let station = station_info(handle, ifindex).await?;
+    // Not fatal: without it, signal and bitrate fall back to the scan values.
+    let station = station_info(handle, ifindex).await.unwrap_or_else(|e| {
+        debug!(ifindex, "nl80211: station dump failed: {e}");
+        None
+    });
     let mut info = associated_bss(handle, ifindex).await?;
     if let (Some(info), Some(station)) = (&mut info, station) {
         apply_station_info(&station, info);

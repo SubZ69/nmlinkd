@@ -102,7 +102,12 @@ async fn poll_wifi(nm_conn: Connection, shared: SharedState) {
 }
 
 /// Re-read rfkill and the associated BSS of every Wi-Fi device, and notify what changed.
+/// Serialized: the periodic poll and link events run concurrently, and an
+/// older nl80211 result must not overwrite a newer one.
 async fn refresh_wifi(nm_conn: &Connection, shared: &SharedState) {
+    static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = REFRESH.lock().await;
+
     let radio = rfkill::wlan_radio();
     let old_radio = std::mem::replace(&mut shared.write().await.wlan_radio, radio);
     if old_radio != radio {
