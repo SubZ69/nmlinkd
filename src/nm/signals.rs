@@ -352,9 +352,6 @@ pub async fn notify_wireless_enabled_changed(nm_conn: &Connection, radio: WlanRa
     emit_properties_changed(nm_conn, path, NM_IFACE, changed, &[]).await;
 }
 
-/// Notify D-Bus clients that a Wi-Fi device's associated BSS changed
-/// (association, roaming, signal or bitrate). The AccessPoint is updated
-/// before the device and active connection point to it.
 /// Notify that a device's connection settings changed (the Wi-Fi SSID), so
 /// libnm calls GetSettings again: without it, it keeps the SSID it first saw
 /// and can't match the connection to the access point.
@@ -371,13 +368,18 @@ pub async fn notify_settings_updated(nm_conn: &Connection, ifindex: i32) {
     }
 }
 
+/// Notify D-Bus clients that a Wi-Fi device's associated BSS changed
+/// (association, roaming, signal or bitrate). The AccessPoint is updated
+/// before the device and active connection point to it.
 pub async fn notify_wifi_changed(nm_conn: &Connection, shared: &SharedState, ifindex: i32) {
-    let Some(wifi) = shared.with_device(ifindex, |d| d.wifi.clone()).await else {
+    let Some((wifi, ap)) = shared
+        .with_device(ifindex, |d| (d.wifi.clone(), d.associated_ap()))
+        .await
+    else {
         return;
     };
 
-    let ap_path = state::access_point_path(ifindex);
-    if let Some(w) = &wifi
+    if let (Some(w), Some(ap_path)) = (&wifi, &ap)
         && let Ok(path) = ObjectPath::try_from(ap_path.as_str())
     {
         let mut changed: HashMap<&str, Value> = HashMap::new();
@@ -388,11 +390,8 @@ pub async fn notify_wifi_changed(nm_conn: &Connection, shared: &SharedState, ifi
         emit_properties_changed(nm_conn, path, NM_AP_IFACE, changed, &[]).await;
     }
 
-    let (active_ap, aps) = if wifi.is_some() {
-        (ap_path.clone(), vec![ap_path])
-    } else {
-        (state::root_path(), Vec::new())
-    };
+    let active_ap = ap.clone().unwrap_or_else(state::root_path);
+    let aps: Vec<OwnedObjectPath> = ap.into_iter().collect();
     let dev_path = state::device_path(ifindex);
     if let Ok(path) = ObjectPath::try_from(dev_path.as_str()) {
         let mut changed: HashMap<&str, Value> = HashMap::new();

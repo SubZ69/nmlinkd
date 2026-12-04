@@ -273,6 +273,12 @@ impl DeviceInfo {
         !self.ipv4_addrs.is_empty() || !self.ipv6_addrs.is_empty()
     }
 
+    /// The AccessPoint object while associated: `ActiveAccessPoint`,
+    /// `AccessPoints` and the active connection's `SpecificObject` point to it.
+    pub fn associated_ap(&self) -> Option<OwnedObjectPath> {
+        self.wifi.as_ref().map(|_| access_point_path(self.ifindex))
+    }
+
     pub fn has_gateway(&self) -> bool {
         self.gateway4.is_some() || self.gateway6.is_some()
     }

@@ -101,20 +101,12 @@ impl NmDeviceWireless {
 
     #[zbus(property)]
     async fn active_access_point(&self) -> OwnedObjectPath {
-        if self.is_associated().await {
-            state::access_point_path(self.ifindex)
-        } else {
-            state::root_path()
-        }
+        self.associated_ap().await.unwrap_or_else(state::root_path)
     }
 
     #[zbus(property)]
     async fn access_points(&self) -> Vec<OwnedObjectPath> {
-        if self.is_associated().await {
-            vec![state::access_point_path(self.ifindex)]
-        } else {
-            Vec::new()
-        }
+        self.associated_ap().await.into_iter().collect()
     }
 
     #[zbus(property)]
@@ -153,11 +145,11 @@ impl NmDeviceWireless {
 }
 
 impl NmDeviceWireless {
-    async fn is_associated(&self) -> bool {
+    async fn associated_ap(&self) -> Option<OwnedObjectPath> {
         self.state
-            .with_device(self.ifindex, |d| d.wifi.is_some())
+            .with_device(self.ifindex, |d| d.associated_ap())
             .await
-            .unwrap_or(false)
+            .flatten()
     }
 }
 

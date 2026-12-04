@@ -77,16 +77,11 @@ impl NmActiveConnection {
     /// Like NM: the access point of a Wi-Fi connection, `/` otherwise.
     #[zbus(property)]
     async fn specific_object(&self) -> OwnedObjectPath {
-        let associated = self
-            .state
-            .with_device(self.ifindex, |d| d.wifi.is_some())
+        self.state
+            .with_device(self.ifindex, |d| d.associated_ap())
             .await
-            .unwrap_or(false);
-        if associated {
-            state::access_point_path(self.ifindex)
-        } else {
-            state::root_path()
-        }
+            .flatten()
+            .unwrap_or_else(state::root_path)
     }
 
     #[zbus(property)]
