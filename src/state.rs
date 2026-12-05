@@ -211,6 +211,9 @@ pub struct DeviceInfo {
     /// A default route via this device is in the main table (primary candidate).
     pub main_default: bool,
     pub wifi: Option<WifiInfo>,
+    /// SSID of the last associated network, kept after disassociation like a
+    /// NM profile's: exposed by the connection settings.
+    pub last_ssid: Vec<u8>,
 }
 
 /// Associated BSS as reported by nl80211.
@@ -240,6 +243,7 @@ impl DeviceInfo {
             metric6: None,
             main_default: false,
             wifi: None,
+            last_ssid: Vec::new(),
         }
     }
 

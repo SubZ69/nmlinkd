@@ -115,11 +115,12 @@ async fn refresh_wifi(nm_conn: &Connection, shared: &SharedState) {
         nm::signals::notify_wireless_enabled_changed(nm_conn, radio).await;
     }
 
-    for (ifindex, ssid_changed) in super::refresh_wifi_info(shared).await {
-        nm::signals::notify_wifi_changed(nm_conn, shared, ifindex).await;
-        if ssid_changed {
+    for (ifindex, ap_changed, profile_changed) in super::refresh_wifi_info(shared).await {
+        // First, so clients may match the access point added back to the connection.
+        if profile_changed {
             nm::signals::notify_settings_updated(nm_conn, ifindex).await;
         }
+        nm::signals::notify_wifi_changed(nm_conn, shared, ifindex, ap_changed).await;
     }
 }
 

@@ -18,8 +18,7 @@ impl NmSettingsConnection {
         let (iface_name, device_type, ssid) = self
             .state
             .with_device(self.ifindex, |d| {
-                let ssid = d.wifi.as_ref().map(|w| w.ssid.clone()).unwrap_or_default();
-                (d.name.clone(), d.device_type, ssid)
+                (d.name.clone(), d.device_type, d.last_ssid.clone())
             })
             .await
             .expect("device exists for active D-Bus path");

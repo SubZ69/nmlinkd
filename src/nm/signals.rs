@@ -370,14 +370,37 @@ pub async fn notify_settings_updated(nm_conn: &Connection, ifindex: i32) {
 
 /// Notify D-Bus clients that a Wi-Fi device's associated BSS changed
 /// (association, roaming, signal or bitrate). The AccessPoint is updated
-/// before the device and active connection point to it.
-pub async fn notify_wifi_changed(nm_conn: &Connection, shared: &SharedState, ifindex: i32) {
+/// before the device and active connection point to it. On an SSID change
+/// ((dis)association, switch of network), the access point is also removed
+/// then added back, for clients that only follow those signals (Plasma).
+pub async fn notify_wifi_changed(
+    nm_conn: &Connection,
+    shared: &SharedState,
+    ifindex: i32,
+    ap_changed: bool,
+) {
     let Some((wifi, ap)) = shared
         .with_device(ifindex, |d| (d.wifi.clone(), d.associated_ap()))
         .await
     else {
         return;
     };
+
+    let wireless = nm_conn
+        .object_server()
+        .interface::<_, super::device::NmDeviceWireless>(state::device_path(ifindex))
+        .await
+        .ok();
+    if ap_changed
+        && let Some(iface) = &wireless
+        && let Err(e) = super::device::NmDeviceWireless::access_point_removed(
+            iface.signal_emitter(),
+            state::access_point_path(ifindex),
+        )
+        .await
+    {
+        warn!(ifindex, "failed to emit AccessPointRemoved: {e}");
+    }
 
     if let (Some(w), Some(ap_path)) = (&wifi, &ap)
         && let Ok(path) = ObjectPath::try_from(ap_path.as_str())
@@ -388,6 +411,17 @@ pub async fn notify_wifi_changed(nm_conn: &Connection, shared: &SharedState, ifi
         changed.insert("Frequency", Value::U32(w.frequency));
         changed.insert("HwAddress", Value::from(w.bssid.clone()));
         emit_properties_changed(nm_conn, path, NM_AP_IFACE, changed, &[]).await;
+    }
+
+    if ap_changed
+        && let (Some(iface), Some(ap_path)) = (&wireless, &ap)
+        && let Err(e) = super::device::NmDeviceWireless::access_point_added(
+            iface.signal_emitter(),
+            ap_path.clone(),
+        )
+        .await
+    {
+        warn!(ifindex, "failed to emit AccessPointAdded: {e}");
     }
 
     let active_ap = ap.clone().unwrap_or_else(state::root_path);

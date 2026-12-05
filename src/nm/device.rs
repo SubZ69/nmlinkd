@@ -142,6 +142,20 @@ impl NmDeviceWireless {
             }
         }
     }
+
+    /// networkmanager-qt (Plasma) tracks access points through these two
+    /// signals only, ignoring the `AccessPoints` property.
+    #[zbus(signal)]
+    pub async fn access_point_added(
+        emitter: &SignalEmitter<'_>,
+        access_point: OwnedObjectPath,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    pub async fn access_point_removed(
+        emitter: &SignalEmitter<'_>,
+        access_point: OwnedObjectPath,
+    ) -> zbus::Result<()>;
 }
 
 impl NmDeviceWireless {
