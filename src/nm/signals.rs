@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use tracing::warn;
 use zbus::Connection;
+use zbus::object_server::InterfaceRef;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
 
 use crate::mapping::{
@@ -282,21 +283,16 @@ pub async fn notify_device_ip_config_changed(nm_conn: &Connection, ifindex: i32)
     }
 }
 
-/// Notify D-Bus clients that a device was added (hotplug).
-pub async fn notify_device_added(nm_conn: &Connection, ifindex: i32) {
-    let dev_path = state::device_path(ifindex);
-
-    let Ok(path) = ObjectPath::try_from("/org/freedesktop/NetworkManager") else {
-        return;
-    };
-    let Ok(iface) = nm_conn
+/// The Manager interface, after emitting its `Devices` property: libnm builds
+/// its device list from it, not from DeviceAdded/DeviceRemoved.
+async fn manager_after_devices_changed(
+    nm_conn: &Connection,
+) -> Option<InterfaceRef<super::manager::NmManager>> {
+    let iface = nm_conn
         .object_server()
-        .interface::<_, super::manager::NmManager>(path)
+        .interface::<_, super::manager::NmManager>("/org/freedesktop/NetworkManager")
         .await
-    else {
-        return;
-    };
-    // libnm builds its device list from the Devices property, not this signal.
+        .ok()?;
     if let Err(e) = iface
         .get()
         .await
@@ -305,7 +301,17 @@ pub async fn notify_device_added(nm_conn: &Connection, ifindex: i32) {
     {
         warn!("failed to emit Manager.Devices change: {e}");
     }
-    if let Err(e) = super::manager::NmManager::device_added(iface.signal_emitter(), dev_path).await
+    Some(iface)
+}
+
+/// Notify D-Bus clients that a device was added (hotplug).
+pub async fn notify_device_added(nm_conn: &Connection, ifindex: i32) {
+    if let Some(iface) = manager_after_devices_changed(nm_conn).await
+        && let Err(e) = super::manager::NmManager::device_added(
+            iface.signal_emitter(),
+            state::device_path(ifindex),
+        )
+        .await
     {
         warn!("failed to emit Manager.DeviceAdded: {e}");
     }
@@ -313,29 +319,12 @@ pub async fn notify_device_added(nm_conn: &Connection, ifindex: i32) {
 
 /// Notify D-Bus clients that a device was removed (hotplug).
 pub async fn notify_device_removed(nm_conn: &Connection, ifindex: i32) {
-    let dev_path = state::device_path(ifindex);
-
-    let Ok(path) = ObjectPath::try_from("/org/freedesktop/NetworkManager") else {
-        return;
-    };
-    let Ok(iface) = nm_conn
-        .object_server()
-        .interface::<_, super::manager::NmManager>(path)
+    if let Some(iface) = manager_after_devices_changed(nm_conn).await
+        && let Err(e) = super::manager::NmManager::device_removed(
+            iface.signal_emitter(),
+            state::device_path(ifindex),
+        )
         .await
-    else {
-        return;
-    };
-    // libnm builds its device list from the Devices property, not this signal.
-    if let Err(e) = iface
-        .get()
-        .await
-        .devices_changed(iface.signal_emitter())
-        .await
-    {
-        warn!("failed to emit Manager.Devices change: {e}");
-    }
-    if let Err(e) =
-        super::manager::NmManager::device_removed(iface.signal_emitter(), dev_path).await
     {
         warn!("failed to emit Manager.DeviceRemoved: {e}");
     }
