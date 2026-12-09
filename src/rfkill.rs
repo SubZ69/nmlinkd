@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const RFKILL_CLASS: &str = "/sys/class/rfkill";
 const RFKILL_DEV: &str = "/dev/rfkill";
@@ -36,16 +36,7 @@ impl Default for WlanRadio {
 /// is reported as enabled.
 pub fn wlan_radio() -> WlanRadio {
     let mut radio = WlanRadio::default();
-
-    let Ok(entries) = fs::read_dir(RFKILL_CLASS) else {
-        return radio;
-    };
-
-    for entry in entries.flatten() {
-        let dir = entry.path();
-        if read_attr(&dir, "type").as_deref() != Some("wlan") {
-            continue;
-        }
+    for dir in wlan_switches() {
         if read_attr(&dir, "soft").as_deref() == Some("1") {
             radio.enabled = false;
         }
@@ -97,19 +88,23 @@ fn rfkill_event(idx: u32, op: u8, soft: u8) -> [u8; 8] {
 /// Indexes of the Wi-Fi switches belonging to a card (parent in the ieee80211
 /// subsystem), as opposed to platform switches.
 fn phy_switch_indexes() -> Vec<u32> {
-    let Ok(entries) = fs::read_dir(RFKILL_CLASS) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|dir| read_attr(dir, "type").as_deref() == Some("wlan"))
+    wlan_switches()
         .filter(|dir| {
             fs::canonicalize(dir.join("device/subsystem"))
                 .is_ok_and(|subsystem| subsystem.ends_with("ieee80211"))
         })
         .filter_map(|dir| read_attr(&dir, "index")?.parse().ok())
         .collect()
+}
+
+/// Sysfs directories of the `wlan` rfkill switches (none if rfkill is unavailable).
+fn wlan_switches() -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(RFKILL_CLASS)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|dir| read_attr(dir, "type").as_deref() == Some("wlan"))
 }
 
 fn read_attr(dir: &Path, name: &str) -> Option<String> {
