@@ -2,7 +2,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use futures::TryStreamExt;
 use netlink_packet_route::address::AddressAttribute;
-use netlink_packet_route::route::{RouteAddress, RouteAttribute, RouteHeader};
+use netlink_packet_route::route::{RouteAddress, RouteAttribute, RouteHeader, RouteType};
 use rtnetlink::RouteMessageBuilder;
 use tracing::{debug, warn};
 
@@ -85,7 +85,8 @@ pub async fn load_default_gateways(handle: &rtnetlink::Handle, shared: &SharedSt
     let route_msg = RouteMessageBuilder::<Ipv4Addr>::new().build();
     let mut routes = handle.route().get(route_msg).execute();
     while let Some(msg) = routes.try_next().await? {
-        if let Some((gw, idx, metric, in_main)) = parse_default_gateway(&msg, |a| match a {
+        let no_gw = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+        if let Some((gw, idx, metric, in_main)) = parse_default_gateway(&msg, no_gw, |a| match a {
             RouteAddress::Inet(ip) => Some(IpAddr::V4(*ip)),
             _ => None,
         }) {
@@ -105,7 +106,8 @@ pub async fn load_default_gateways(handle: &rtnetlink::Handle, shared: &SharedSt
     let route_msg = RouteMessageBuilder::<Ipv6Addr>::new().build();
     let mut routes = handle.route().get(route_msg).execute();
     while let Some(msg) = routes.try_next().await? {
-        if let Some((gw, idx, metric, in_main)) = parse_default_gateway(&msg, |a| match a {
+        let no_gw = IpAddr::V6(Ipv6Addr::UNSPECIFIED);
+        if let Some((gw, idx, metric, in_main)) = parse_default_gateway(&msg, no_gw, |a| match a {
             RouteAddress::Inet6(ip) => Some(IpAddr::V6(*ip)),
             _ => None,
         }) {
@@ -125,14 +127,17 @@ pub async fn load_default_gateways(handle: &rtnetlink::Handle, shared: &SharedSt
     Ok(())
 }
 
-/// Extract (gateway, ifindex, metric, in_main_table) from a default route message
-/// (prefix_len == 0). Metric defaults to 0 (kernel's default priority) when the route
-/// doesn't set one. The table comes from `RTA_TABLE` (ids > 255), else the header.
+/// Extract (gateway, ifindex, metric, in_main_table) from a unicast default route
+/// message (prefix_len == 0). Metric defaults to 0 (kernel's default priority) when the
+/// route doesn't set one. The table comes from `RTA_TABLE` (ids > 255), else the header.
+/// Like NM, a default route needs no gateway (e.g. `default dev wg0`, point-to-point
+/// links): it then reports `no_gw` (the unspecified address, shown as NM does).
 fn parse_default_gateway(
     msg: &netlink_packet_route::route::RouteMessage,
+    no_gw: IpAddr,
     extract_gw: impl Fn(&RouteAddress) -> Option<IpAddr>,
 ) -> Option<(IpAddr, i32, u32, bool)> {
-    if msg.header.destination_prefix_length != 0 {
+    if msg.header.destination_prefix_length != 0 || msg.header.kind != RouteType::Unicast {
         return None;
     }
     let mut gateway = None;
@@ -149,7 +154,7 @@ fn parse_default_gateway(
         }
     }
     let in_main = table == u32::from(RouteHeader::RT_TABLE_MAIN);
-    gateway.zip(oif).map(|(gw, idx)| (gw, idx, metric, in_main))
+    oif.map(|idx| (gateway.unwrap_or(no_gw), idx, metric, in_main))
 }
 
 /// Reload IP addresses for a single interface.
