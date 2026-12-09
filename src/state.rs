@@ -68,6 +68,8 @@ pub fn new_shared_state(config: &crate::config::ConnectivityConfig) -> SharedSta
 pub trait SharedStateExt {
     async fn with_device<T>(&self, ifindex: i32, f: impl FnOnce(&DeviceInfo) -> T) -> Option<T>;
     async fn with_state<T>(&self, f: impl FnOnce(&AppState) -> T) -> T;
+    /// Whether the device is a Wi-Fi device (false if unknown).
+    async fn is_wifi(&self, ifindex: i32) -> bool;
 }
 
 impl SharedStateExt for SharedState {
@@ -79,6 +81,12 @@ impl SharedStateExt for SharedState {
     async fn with_state<T>(&self, f: impl FnOnce(&AppState) -> T) -> T {
         let state = self.read().await;
         f(&state)
+    }
+
+    async fn is_wifi(&self, ifindex: i32) -> bool {
+        self.with_device(ifindex, |d| d.device_type == mapping::nm_device_type::WIFI)
+            .await
+            .unwrap_or(false)
     }
 }
 

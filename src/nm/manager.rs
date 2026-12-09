@@ -9,7 +9,7 @@ use crate::mapping::{self, nm_device_state};
 use crate::netlink::queries;
 use crate::nm::signals;
 use crate::rfkill;
-use crate::state::{self, SharedState};
+use crate::state::{self, SharedState, SharedStateExt};
 
 pub struct NmManager {
     pub state: SharedState,
@@ -233,7 +233,8 @@ pub fn set_wifi_radio(enabled: bool) -> zbus::fdo::Result<()> {
 impl NmManager {
     /// Rolls back `user_activate_pending` on failure to avoid sticking in PREPARE.
     async fn start_user_activation(&self, ifindex: i32) -> zbus::fdo::Result<()> {
-        if signals::is_wifi(&self.state, ifindex).await {
+        // Like Disconnect: the radio, not the link (see start_user_deactivation).
+        if self.state.is_wifi(ifindex).await {
             return set_wifi_radio(true);
         }
         let handle = {

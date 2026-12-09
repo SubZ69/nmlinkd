@@ -7,7 +7,7 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
 
 use crate::mapping::{
     nm_active_connection_state, nm_active_connection_state_reason, nm_device_state,
-    nm_device_state_reason, nm_device_type,
+    nm_device_state_reason,
 };
 use crate::netlink::queries;
 use crate::rfkill::WlanRadio;
@@ -216,7 +216,9 @@ pub async fn start_user_deactivation(
     shared: &SharedState,
     ifindex: i32,
 ) -> zbus::fdo::Result<()> {
-    if is_wifi(shared, ifindex).await {
+    // Wi-Fi links belong to the Wi-Fi daemon: bringing them down would fight it,
+    // so Disconnect on a Wi-Fi device switches the radio (rfkill) instead.
+    if shared.is_wifi(ifindex).await {
         return super::manager::set_wifi_radio(false);
     }
     let (handle, transition) = {
@@ -253,15 +255,6 @@ pub async fn start_user_deactivation(
         )));
     }
     Ok(())
-}
-
-/// Wi-Fi links belong to the Wi-Fi daemon: bringing them up/down would fight it,
-/// so Connect/Disconnect on a Wi-Fi device switch the radio (rfkill) instead.
-pub async fn is_wifi(shared: &SharedState, ifindex: i32) -> bool {
-    shared
-        .with_device(ifindex, |d| d.device_type == nm_device_type::WIFI)
-        .await
-        .unwrap_or(false)
 }
 
 /// Notify D-Bus clients that IP config changed on a device.
