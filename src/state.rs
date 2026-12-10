@@ -178,14 +178,23 @@ impl AppState {
         };
     }
 
-    /// The device NM reports as primary: must have a default route in the main table,
-    /// by lowest metric then ifindex. Like NM, defaults in other tables (policy routing,
-    /// e.g. a VPN with its own table) don't count.
+    /// The IPv4 default device, else the IPv6 one.
     pub fn primary_device(&self) -> Option<&DeviceInfo> {
+        self.default_device(|d| d.metric4).or_else(|| self.default_device(|d| d.metric6))
+    }
+
+    /// The activated device with the lowest `metric4` or `metric6` (main table only),
+    /// then ifindex.
+    pub fn default_device(
+        &self,
+        metric: impl Fn(&DeviceInfo) -> Option<u32>,
+    ) -> Option<&DeviceInfo> {
         self.devices
             .values()
-            .filter(|d| d.nm_state == mapping::nm_device_state::ACTIVATED && d.main_default)
-            .min_by_key(|d| (d.best_metric(), d.ifindex))
+            .filter(|d| d.nm_state == mapping::nm_device_state::ACTIVATED)
+            .filter_map(|d| metric(d).map(|m| (m, d)))
+            .min_by_key(|(m, d)| (*m, d.ifindex))
+            .map(|(_, d)| d)
     }
 
     /// The active device expected to become primary once it gets a gateway
@@ -214,10 +223,9 @@ pub struct DeviceInfo {
     pub ipv6_addrs: Vec<AddrInfo<Ipv6Addr>>,
     pub gateway4: Option<Ipv4Addr>,
     pub gateway6: Option<Ipv6Addr>,
+    /// Best main-table default route metric (None if the gateway is from another table).
     pub metric4: Option<u32>,
     pub metric6: Option<u32>,
-    /// A default route via this device is in the main table (primary candidate).
-    pub main_default: bool,
     pub wifi: Option<WifiInfo>,
     /// SSID of the last associated network, kept after disassociation like a
     /// NM profile's: exposed by the connection settings.
@@ -249,19 +257,9 @@ impl DeviceInfo {
             gateway6: None,
             metric4: None,
             metric6: None,
-            main_default: false,
             wifi: None,
             last_ssid: Vec::new(),
         }
-    }
-
-    /// Lowest (best) default route metric across address families, for primary-device tie-breaking.
-    pub fn best_metric(&self) -> u32 {
-        [self.metric4, self.metric6]
-            .into_iter()
-            .flatten()
-            .min()
-            .unwrap_or(0)
     }
 
     pub fn carrier(&self) -> bool {
@@ -341,7 +339,8 @@ impl DeviceInfo {
             {
                 self.gateway4 = None;
                 self.gateway6 = None;
-                self.main_default = false;
+                self.metric4 = None;
+                self.metric6 = None;
             }
 
             Some((new_state, old_state))

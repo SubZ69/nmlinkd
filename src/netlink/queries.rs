@@ -93,12 +93,9 @@ pub async fn load_default_gateways(handle: &rtnetlink::Handle, shared: &SharedSt
             let mut state = shared.write().await;
             if let Some(dev) = state.devices.get_mut(&idx)
                 && let IpAddr::V4(v4) = gw
-                && (in_main || dev.gateway4.is_none())
+                && keep_default(&mut dev.gateway4, &mut dev.metric4, v4, metric, in_main)
             {
                 debug!(iface = %dev.name, gateway = %v4, metric, in_main, "loaded IPv4 default gateway");
-                dev.gateway4 = Some(v4);
-                dev.metric4 = Some(metric);
-                dev.main_default |= in_main;
             }
         }
     }
@@ -114,17 +111,37 @@ pub async fn load_default_gateways(handle: &rtnetlink::Handle, shared: &SharedSt
             let mut state = shared.write().await;
             if let Some(dev) = state.devices.get_mut(&idx)
                 && let IpAddr::V6(v6) = gw
-                && (in_main || dev.gateway6.is_none())
+                && keep_default(&mut dev.gateway6, &mut dev.metric6, v6, metric, in_main)
             {
                 debug!(iface = %dev.name, gateway = %v6, metric, in_main, "loaded IPv6 default gateway");
-                dev.gateway6 = Some(v6);
-                dev.metric6 = Some(metric);
-                dev.main_default |= in_main;
             }
         }
     }
 
     Ok(())
+}
+
+/// Keep the best default route: lowest main-table metric, else the first route from
+/// another table (gateway only). Returns whether it was kept.
+fn keep_default<A>(
+    gateway: &mut Option<A>,
+    best_metric: &mut Option<u32>,
+    addr: A,
+    metric: u32,
+    in_main: bool,
+) -> bool {
+    let better = if in_main {
+        best_metric.is_none_or(|best| metric < best)
+    } else {
+        best_metric.is_none() && gateway.is_none()
+    };
+    if better {
+        *gateway = Some(addr);
+        if in_main {
+            *best_metric = Some(metric);
+        }
+    }
+    better
 }
 
 /// Extract (gateway, ifindex, metric, in_main_table) from a unicast default route
@@ -184,7 +201,6 @@ pub async fn reload_gateways(handle: &rtnetlink::Handle, shared: &SharedState) -
             dev.gateway6 = None;
             dev.metric4 = None;
             dev.metric6 = None;
-            dev.main_default = false;
         }
         before
     };
@@ -246,5 +262,24 @@ pub async fn reload_nameservers(shared: &SharedState) {
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keep_default;
+
+    #[test]
+    fn main_table_default_wins_by_metric() {
+        let (mut gw, mut metric) = (None, None);
+        // Other table: gateway only.
+        assert!(keep_default(&mut gw, &mut metric, 1, 0, false));
+        assert_eq!((gw, metric), (Some(1), None));
+        // Main table: replaces it, then only a lower metric does.
+        assert!(keep_default(&mut gw, &mut metric, 2, 600, true));
+        assert!(!keep_default(&mut gw, &mut metric, 3, 700, true));
+        assert!(keep_default(&mut gw, &mut metric, 4, 100, true));
+        assert!(!keep_default(&mut gw, &mut metric, 5, 0, false));
+        assert_eq!((gw, metric), (Some(4), Some(100)));
     }
 }

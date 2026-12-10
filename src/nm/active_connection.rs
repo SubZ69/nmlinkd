@@ -28,17 +28,17 @@ impl NmActiveConnection {
     #[zbus(property)]
     async fn default(&self) -> bool {
         self.state
-            .with_device(self.ifindex, |d| d.gateway4.is_some())
+            .with_state(|st| st.default_device(|d| d.metric4).map(|d| d.ifindex))
             .await
-            .unwrap_or(false)
+            == Some(self.ifindex)
     }
 
     #[zbus(property)]
     async fn default6(&self) -> bool {
         self.state
-            .with_device(self.ifindex, |d| d.gateway6.is_some())
+            .with_state(|st| st.default_device(|d| d.metric6).map(|d| d.ifindex))
             .await
-            .unwrap_or(false)
+            == Some(self.ifindex)
     }
 
     #[zbus(property)]

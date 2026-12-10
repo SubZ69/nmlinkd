@@ -63,13 +63,21 @@ pub async fn notify_global_state_changed(
         .interface::<_, super::manager::NmManager>(path.clone())
         .await;
 
-    let (connectivity, active_connections, primary_connection, activating_connection) = {
+    let (connectivity, active_connections, primary_connection, activating_connection, defaults) = {
         let st = shared.read().await;
-        let ac: Vec<OwnedObjectPath> = st
+        let activated: Vec<i32> = st
             .devices
             .values()
             .filter(|d| d.nm_state == crate::mapping::nm_device_state::ACTIVATED)
-            .map(|d| state::active_connection_path(d.ifindex))
+            .map(|d| d.ifindex)
+            .collect();
+        let ac: Vec<OwnedObjectPath> =
+            activated.iter().map(|&i| state::active_connection_path(i)).collect();
+        let default4 = st.default_device(|d| d.metric4).map(|d| d.ifindex);
+        let default6 = st.default_device(|d| d.metric6).map(|d| d.ifindex);
+        let defaults: Vec<(i32, bool, bool)> = activated
+            .into_iter()
+            .map(|i| (i, default4 == Some(i), default6 == Some(i)))
             .collect();
         let primary: OwnedObjectPath = st
             .primary_device()
@@ -79,7 +87,7 @@ pub async fn notify_global_state_changed(
             .activating_device()
             .map(|d| state::active_connection_path(d.ifindex))
             .unwrap_or_else(state::root_path);
-        (st.connectivity, ac, primary, activating)
+        (st.connectivity, ac, primary, activating, defaults)
     };
 
     let mut changed: HashMap<&str, Value> = HashMap::new();
@@ -95,6 +103,17 @@ pub async fn notify_global_state_changed(
         Value::ObjectPath(activating_connection.into()),
     );
     emit_properties_changed(nm_conn, path.clone(), NM_IFACE, changed, &[]).await;
+
+    // The best default route may have moved.
+    for (ifindex, default4, default6) in defaults {
+        let ac_path = state::active_connection_path(ifindex);
+        if let Ok(ac) = ObjectPath::try_from(ac_path.as_str()) {
+            let mut changed: HashMap<&str, Value> = HashMap::new();
+            changed.insert("Default", Value::Bool(default4));
+            changed.insert("Default6", Value::Bool(default6));
+            emit_properties_changed(nm_conn, ac, NM_AC_IFACE, changed, &[]).await;
+        }
+    }
 
     if let Ok(iface) = iface_ref
         && let Err(e) =
