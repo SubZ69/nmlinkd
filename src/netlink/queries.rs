@@ -1,6 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use futures::TryStreamExt;
+use netlink_packet_route::AddressFamily;
 use netlink_packet_route::address::AddressAttribute;
 use netlink_packet_route::route::{RouteAddress, RouteAttribute, RouteHeader, RouteType};
 use rtnetlink::RouteMessageBuilder;
@@ -147,14 +148,18 @@ fn keep_default<A>(
 /// Extract (gateway, ifindex, metric, in_main_table) from a unicast default route
 /// message (prefix_len == 0). Metric defaults to 0 (kernel's default priority) when the
 /// route doesn't set one. The table comes from `RTA_TABLE` (ids > 255), else the header.
-/// Like NM, a default route needs no gateway (e.g. `default dev wg0`, point-to-point
-/// links): it then reports `no_gw` (the unspecified address, shown as NM does).
+/// A missing gateway (e.g. `default dev wg0`) reports `no_gw`. Routes of the other family
+/// are skipped: with IPv6 disabled, an IPv6 dump returns all routes.
 fn parse_default_gateway(
     msg: &netlink_packet_route::route::RouteMessage,
     no_gw: IpAddr,
     extract_gw: impl Fn(&RouteAddress) -> Option<IpAddr>,
 ) -> Option<(IpAddr, i32, u32, bool)> {
-    if msg.header.destination_prefix_length != 0 || msg.header.kind != RouteType::Unicast {
+    let family = if no_gw.is_ipv4() { AddressFamily::Inet } else { AddressFamily::Inet6 };
+    if msg.header.address_family != family
+        || msg.header.destination_prefix_length != 0
+        || msg.header.kind != RouteType::Unicast
+    {
         return None;
     }
     let mut gateway = None;
