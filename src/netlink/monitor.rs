@@ -61,7 +61,10 @@ fn accumulate(msg: &RouteNetlinkMessage, pending: &mut PendingEvents) {
             pending.new_links.insert(ifindex, link_msg.clone());
         }
         RouteNetlinkMessage::DelLink(link_msg) => {
+            // A teardown NewLink in the same batch would re-register the dead link.
             let ifindex = link_msg.header.index as i32;
+            pending.new_links.remove(&ifindex);
+            pending.address_changed.remove(&ifindex);
             pending.del_links.insert(ifindex, link_msg.clone());
         }
         _ => {}
@@ -400,5 +403,27 @@ async fn handle_del_link(nm_conn: &Connection, shared: &SharedState, link_msg: &
     let new_global_state = shared.read().await.global_state;
     if old_global_state != new_global_state {
         nm::signals::notify_global_state_changed(nm_conn, shared, new_global_state).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(ifindex: u32) -> LinkMessage {
+        let mut msg = LinkMessage::default();
+        msg.header.index = ifindex;
+        msg
+    }
+
+    #[test]
+    fn del_link_drops_pending_new_link() {
+        let mut pending = PendingEvents::default();
+        accumulate(&RouteNetlinkMessage::NewLink(link(4)), &mut pending);
+        accumulate(&RouteNetlinkMessage::NewLink(link(5)), &mut pending);
+        accumulate(&RouteNetlinkMessage::DelLink(link(4)), &mut pending);
+        assert!(pending.del_links.contains_key(&4));
+        assert!(!pending.new_links.contains_key(&4));
+        assert!(pending.new_links.contains_key(&5));
     }
 }
