@@ -230,6 +230,8 @@ pub struct DeviceInfo {
     /// SSID of the last associated network, kept after disassociation like a
     /// NM profile's: exposed by the connection settings.
     pub last_ssid: Vec<u8>,
+    /// Same for the network's `key-mgmt` (None if open).
+    pub last_key_mgmt: Option<&'static str>,
 }
 
 /// Associated BSS as reported by nl80211.
@@ -240,6 +242,10 @@ pub struct WifiInfo {
     pub frequency: u32,
     pub strength: u8,
     pub bitrate: u32,
+    /// Encryption required (capability Privacy bit).
+    pub privacy: bool,
+    /// NM80211ApSecurityFlags from the RSN element.
+    pub rsn_flags: u32,
 }
 
 impl DeviceInfo {
@@ -259,6 +265,7 @@ impl DeviceInfo {
             metric6: None,
             wifi: None,
             last_ssid: Vec::new(),
+            last_key_mgmt: None,
         }
     }
 

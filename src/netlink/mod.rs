@@ -179,11 +179,11 @@ pub async fn refresh_wifi_info(shared: &SharedState) -> Vec<(i32, bool, bool)> {
             let ssid = |w: &Option<state::WifiInfo>| w.as_ref().map(|w| w.ssid.clone());
             let ap_changed = ssid(&dev.wifi) != ssid(&info);
             let mut profile_changed = false;
-            if let Some(w) = &info
-                && w.ssid != dev.last_ssid
-            {
+            if let Some(w) = &info {
+                let key_mgmt = mapping::key_mgmt(w.privacy, w.rsn_flags);
+                profile_changed = w.ssid != dev.last_ssid || key_mgmt != dev.last_key_mgmt;
                 dev.last_ssid = w.ssid.clone();
-                profile_changed = true;
+                dev.last_key_mgmt = key_mgmt;
             }
             dev.wifi = info;
             changed.push((ifindex, ap_changed, profile_changed));

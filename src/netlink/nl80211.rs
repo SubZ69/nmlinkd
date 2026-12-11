@@ -9,7 +9,9 @@
 use futures::TryStreamExt;
 use tracing::{debug, warn};
 use wl_nl80211::{
-    Nl80211Attr, Nl80211BssInfo, Nl80211Error, Nl80211Handle, Nl80211RateInfo, Nl80211StationInfo,
+    Ieee80211AkmSuite as Akm, Ieee80211CapabilityInfo, Ieee80211CipherSuite as Cipher,
+    Ieee80211ElementRsn, Nl80211Attr, Nl80211BssInfo, Nl80211Error, Nl80211Handle,
+    Nl80211RateInfo, Nl80211StationInfo,
 };
 
 use super::queries::format_mac;
@@ -17,8 +19,9 @@ use crate::mapping;
 use crate::state::WifiInfo;
 
 const NL80211_BSS_STATUS_ASSOCIATED: u32 = 1;
-/// Information element ID for the SSID.
+/// Information element IDs.
 const IE_SSID: u8 = 0;
+const IE_RSN: u8 = 48;
 
 /// Query the BSS the interface is associated with: `Some(None)` when not
 /// associated, `None` when the query failed (the caller keeps what it had,
@@ -100,8 +103,14 @@ fn wifi_info_from_bss(bss: &[Nl80211BssInfo]) -> WifiInfo {
             Nl80211BssInfo::SignalMbm(mbm) => {
                 info.strength = mapping::scan_dbm_to_strength(mbm / 100);
             }
+            Nl80211BssInfo::Capability(cap) => {
+                info.privacy = cap.contains(Ieee80211CapabilityInfo::Privacy);
+            }
             Nl80211BssInfo::RawInformationElements(ies) => {
-                info.ssid = ssid_from_ies(ies).unwrap_or_default();
+                info.ssid = find_ie(ies, IE_SSID).unwrap_or_default().to_vec();
+                info.rsn_flags = find_ie(ies, IE_RSN)
+                    .and_then(|body| Ieee80211ElementRsn::parse(body).ok())
+                    .map_or(0, |rsn| rsn_flags(&rsn));
             }
             _ => {}
         }
@@ -140,23 +149,53 @@ fn bitrate_kbps(rate: &[Nl80211RateInfo]) -> u32 {
     bitrate
 }
 
-/// Extract the raw SSID from 802.11 information elements.
+/// Body of the first information element with this ID.
 ///
-/// SSIDs are arbitrary bytes (not necessarily UTF-8), as NM's `ay` expects.
 /// Hand-rolled rather than `Ieee80211Elements::parse()`, which fails entirely
 /// if any other IE is malformed (vendors do ship malformed IEs).
-fn ssid_from_ies(ies: &[u8]) -> Option<Vec<u8>> {
+fn find_ie(ies: &[u8], id: u8) -> Option<&[u8]> {
     let mut off = 0;
     while off + 2 <= ies.len() {
-        let ie_type = ies[off];
         let ie_len = ies[off + 1] as usize;
         let data = ies.get(off + 2..off + 2 + ie_len)?;
-        if ie_type == IE_SSID {
-            return (!data.is_empty()).then(|| data.to_vec());
+        if ies[off] == id {
+            return Some(data);
         }
         off += 2 + ie_len;
     }
     None
+}
+
+/// NM80211ApSecurityFlags for an RSN element, with wpa_supplicant's AKM grouping.
+fn rsn_flags(rsn: &Ieee80211ElementRsn) -> u32 {
+    use mapping::nm_80211_ap_sec::*;
+    let akm = rsn.akm_suits.iter().map(|akm| match akm {
+        Akm::Psk | Akm::PskSha256 | Akm::FtPsk => KEY_MGMT_PSK,
+        Akm::Ieee8021x
+        | Akm::Ieee8021xSha256
+        | Akm::FtIeee8021x
+        | Akm::FilsSha256AesSiv256OrIeee8021x
+        | Akm::FilsSha384AesSiv512OrIeee8021x
+        | Akm::FtFilsSha256AesSiv256OrIeee8021x
+        | Akm::FtFilsSha384AesSiv512OrIeee8021x => KEY_MGMT_802_1X,
+        Akm::Sae | Akm::FtSae => KEY_MGMT_SAE,
+        Akm::Owe => KEY_MGMT_OWE,
+        Akm::Ieee8021xCnsa | Akm::FtIeee8021xSha384SuiteB => KEY_MGMT_EAP_SUITE_B_192,
+        _ => 0,
+    });
+    let pairwise = rsn.pairwise_ciphers.iter().map(|cipher| match cipher {
+        Cipher::Tkip => PAIR_TKIP,
+        Cipher::Ccmp128 => PAIR_CCMP,
+        _ => 0,
+    });
+    let group = match rsn.group_cipher {
+        Some(Cipher::Wep40) => GROUP_WEP40,
+        Some(Cipher::Wep104) => GROUP_WEP104,
+        Some(Cipher::Tkip) => GROUP_TKIP,
+        Some(Cipher::Ccmp128) => GROUP_CCMP,
+        _ => 0,
+    };
+    akm.chain(pairwise).fold(group, |flags, flag| flags | flag)
 }
 
 #[cfg(test)]
@@ -165,6 +204,27 @@ mod tests {
 
     #[test]
     fn truncated_ies_are_rejected() {
-        assert_eq!(ssid_from_ies(&[0, 10, b'a']), None);
+        assert_eq!(find_ie(&[0, 10, b'a'], IE_SSID), None);
+    }
+
+    #[test]
+    fn wpa2_wpa3_transition_rsn() {
+        use mapping::nm_80211_ap_sec::*;
+        // Version 1, group CCMP, pairwise CCMP, AKMs PSK + SAE.
+        let body = [
+            1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 2, 0, 0x00, 0x0f, 0xac, 2,
+            0x00, 0x0f, 0xac, 8,
+        ];
+        let ies = [&[0, 2, b'a', b'b', IE_RSN, body.len() as u8][..], &body].concat();
+        let rsn = Ieee80211ElementRsn::parse(find_ie(&ies, IE_RSN).unwrap()).unwrap();
+        let flags = rsn_flags(&rsn);
+        assert_eq!(flags, GROUP_CCMP | PAIR_CCMP | KEY_MGMT_PSK | KEY_MGMT_SAE);
+        assert_eq!(mapping::key_mgmt(true, flags), Some("sae"));
+    }
+
+    #[test]
+    fn key_mgmt_without_rsn() {
+        assert_eq!(mapping::key_mgmt(true, 0), Some("none"));
+        assert_eq!(mapping::key_mgmt(false, 0), None);
     }
 }

@@ -29,6 +29,43 @@ pub mod nm_80211_mode {
     pub const INFRA: u32 = 2;
 }
 
+/// NetworkManager access point flags (NM80211ApFlags).
+pub mod nm_80211_ap_flags {
+    pub const PRIVACY: u32 = 0x1;
+}
+
+/// NetworkManager access point security flags (NM80211ApSecurityFlags).
+pub mod nm_80211_ap_sec {
+    pub const PAIR_TKIP: u32 = 0x4;
+    pub const PAIR_CCMP: u32 = 0x8;
+    pub const GROUP_WEP40: u32 = 0x10;
+    pub const GROUP_WEP104: u32 = 0x20;
+    pub const GROUP_TKIP: u32 = 0x40;
+    pub const GROUP_CCMP: u32 = 0x80;
+    pub const KEY_MGMT_PSK: u32 = 0x100;
+    pub const KEY_MGMT_802_1X: u32 = 0x200;
+    pub const KEY_MGMT_SAE: u32 = 0x400;
+    pub const KEY_MGMT_OWE: u32 = 0x800;
+    pub const KEY_MGMT_EAP_SUITE_B_192: u32 = 0x2000;
+}
+
+/// `802-11-wireless-security.key-mgmt` for an AP's security, None if open.
+/// "none" is WEP (privacy without RSN).
+pub fn key_mgmt(privacy: bool, rsn_flags: u32) -> Option<&'static str> {
+    use nm_80211_ap_sec::*;
+    [
+        (KEY_MGMT_EAP_SUITE_B_192, "wpa-eap-suite-b-192"),
+        (KEY_MGMT_802_1X, "wpa-eap"),
+        (KEY_MGMT_SAE, "sae"),
+        (KEY_MGMT_PSK, "wpa-psk"),
+        (KEY_MGMT_OWE, "owe"),
+    ]
+    .into_iter()
+    .find(|(flag, _)| rsn_flags & flag != 0)
+    .map(|(_, key_mgmt)| key_mgmt)
+    .or(privacy.then_some("none"))
+}
+
 /// NetworkManager connectivity state (NMConnectivityState).
 pub mod nm_connectivity {
     pub const UNKNOWN: u32 = 0;

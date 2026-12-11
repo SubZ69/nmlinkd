@@ -411,6 +411,8 @@ pub async fn notify_wifi_changed(
         changed.insert("Strength", Value::U8(w.strength));
         changed.insert("Frequency", Value::U32(w.frequency));
         changed.insert("HwAddress", Value::from(w.bssid.clone()));
+        changed.insert("Flags", Value::U32(super::device::ap_flags(w)));
+        changed.insert("RsnFlags", Value::U32(w.rsn_flags));
         emit_properties_changed(nm_conn, path, NM_AP_IFACE, changed, &[]).await;
     }
 

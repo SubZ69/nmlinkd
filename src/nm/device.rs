@@ -6,7 +6,7 @@ use zbus::Connection;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
-use crate::mapping::{nm_80211_mode, nm_device_state};
+use crate::mapping::{nm_80211_ap_flags, nm_80211_mode, nm_device_state};
 use crate::nm::signals;
 use crate::state::{self, SharedState, SharedStateExt, WifiInfo};
 
@@ -177,6 +177,10 @@ fn boottime_ms() -> Option<i64> {
 
 /// The BSS a Wi-Fi device is associated with. Always registered alongside its
 /// device; only referenced by `ActiveAccessPoint` while associated.
+pub fn ap_flags(wifi: &WifiInfo) -> u32 {
+    if wifi.privacy { nm_80211_ap_flags::PRIVACY } else { 0 }
+}
+
 pub struct NmAccessPoint {
     pub ifindex: i32,
     pub state: SharedState,
@@ -224,20 +228,20 @@ impl NmAccessPoint {
         0
     }
 
-    /// Security flags are unknown (we don't parse RSN/WPA IEs): report none.
     #[zbus(property)]
-    fn flags(&self) -> u32 {
-        0
+    async fn flags(&self) -> u32 {
+        self.with_wifi(ap_flags).await
     }
 
+    /// WPA1 (vendor IE) isn't parsed.
     #[zbus(property)]
     fn wpa_flags(&self) -> u32 {
         0
     }
 
     #[zbus(property)]
-    fn rsn_flags(&self) -> u32 {
-        0
+    async fn rsn_flags(&self) -> u32 {
+        self.with_wifi(|w| w.rsn_flags).await
     }
 
     #[zbus(property)]

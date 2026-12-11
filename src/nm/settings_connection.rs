@@ -15,10 +15,10 @@ impl NmSettingsConnection {
     async fn get_settings(&self) -> HashMap<String, HashMap<String, Value<'_>>> {
         let mut settings = HashMap::new();
         let mut connection = HashMap::new();
-        let (iface_name, device_type, ssid) = self
+        let (iface_name, device_type, ssid, key_mgmt) = self
             .state
             .with_device(self.ifindex, |d| {
-                (d.name.clone(), d.device_type, d.last_ssid.clone())
+                (d.name.clone(), d.device_type, d.last_ssid.clone(), d.last_key_mgmt)
             })
             .await
             .expect("device exists for active D-Bus path");
@@ -45,6 +45,11 @@ impl NmSettingsConnection {
                 wireless.insert("ssid".to_string(), Value::new(ssid));
                 wireless.insert("mode".to_string(), Value::new("infrastructure"));
                 settings.insert("802-11-wireless".to_string(), wireless);
+                // Plasma shows the security type (and padlock) from this section.
+                if let Some(key_mgmt) = key_mgmt {
+                    let security = HashMap::from([("key-mgmt".to_string(), Value::new(key_mgmt))]);
+                    settings.insert("802-11-wireless-security".to_string(), security);
+                }
             }
             _ => {
                 settings.insert("802-3-ethernet".to_string(), HashMap::new());
