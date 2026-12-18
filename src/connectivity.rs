@@ -1,11 +1,19 @@
 use std::time::Duration;
 
+use tokio::sync::Notify;
 use tracing::debug;
 use zbus::Connection;
 
 use crate::mapping::{self, ProbeResult};
 use crate::nm::signals::notify_global_state_changed;
 use crate::state::SharedState;
+
+/// Retry delays without full connectivity: 1, 2, 4, then 8 s until it's back.
+const RETRY_MIN: Duration = Duration::from_secs(1);
+const RETRY_MAX: Duration = Duration::from_secs(8);
+
+/// Wakes `run_periodic` for an immediate probe.
+static PROBE_NOW: Notify = Notify::const_new();
 
 /// Plain HTTP: captive portals intercept it, HTTPS would just fail the handshake.
 pub async fn probe(url: String, expected_body: String, timeout_secs: u64) -> ProbeResult {
@@ -58,7 +66,7 @@ fn run(url: &str, expected_body: &str, timeout_secs: u64) -> ProbeResult {
 }
 
 /// Probe, update state, re-emit. No-op without a gateway or if checks are disabled.
-pub async fn probe_and_notify(nm_conn: Connection, shared: SharedState) {
+async fn probe_and_notify(nm_conn: Connection, shared: SharedState) {
     let (url, expected_body, timeout_secs) = {
         let state = shared.read().await;
         if !state.connectivity_check_enabled || !mapping::state_has_gateway(state.global_state) {
@@ -88,22 +96,33 @@ pub async fn probe_and_notify(nm_conn: Connection, shared: SharedState) {
 }
 
 /// Trigger an immediate probe when transitioning into a gateway tier (`SITE`/`GLOBAL`).
-pub fn trigger_on_global_transition(
-    nm_conn: &Connection,
-    shared: &SharedState,
-    old_global: u32,
-    new_global: u32,
-) {
+pub fn trigger_on_global_transition(old_global: u32, new_global: u32) {
     if !mapping::state_has_gateway(old_global) && mapping::state_has_gateway(new_global) {
-        tokio::spawn(probe_and_notify(nm_conn.clone(), shared.clone()));
+        PROBE_NOW.notify_one();
     }
 }
 
-/// Periodically re-probe while connected, to catch portals resolving or connectivity dropping.
+/// Probe every `interval` with full connectivity (or no gateway), else retry quickly.
 pub async fn run_periodic(nm_conn: Connection, shared: SharedState, interval: Duration) {
-    let mut interval = tokio::time::interval(interval);
+    let mut retry = RETRY_MIN;
     loop {
-        interval.tick().await;
         probe_and_notify(nm_conn.clone(), shared.clone()).await;
+        let failing = {
+            let state = shared.read().await;
+            mapping::state_has_gateway(state.global_state)
+                && state.connectivity != mapping::nm_connectivity::FULL
+        };
+        let delay = if failing {
+            let delay = retry.min(interval);
+            retry = (retry * 2).min(RETRY_MAX);
+            delay
+        } else {
+            retry = RETRY_MIN;
+            interval
+        };
+        tokio::select! {
+            () = tokio::time::sleep(delay) => {}
+            () = PROBE_NOW.notified() => retry = RETRY_MIN,
+        }
     }
 }

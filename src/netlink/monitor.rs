@@ -247,7 +247,7 @@ async fn process_batch(nm_conn: &Connection, shared: &SharedState, pending: Pend
 
         if old_global != new_global {
             nm::signals::notify_global_state_changed(nm_conn, shared, new_global).await;
-            connectivity::trigger_on_global_transition(nm_conn, shared, old_global, new_global);
+            connectivity::trigger_on_global_transition(old_global, new_global);
         }
     }
 
@@ -261,7 +261,7 @@ async fn process_batch(nm_conn: &Connection, shared: &SharedState, pending: Pend
             (old_global, state.global_state)
         };
         nm::signals::notify_global_state_changed(nm_conn, shared, global_state).await;
-        connectivity::trigger_on_global_transition(nm_conn, shared, old_global, global_state);
+        connectivity::trigger_on_global_transition(old_global, global_state);
 
         ip_config_notify.extend(changed_gateways);
     }
@@ -364,7 +364,7 @@ async fn handle_new_link(
                 debug!("global state changed: {} -> {}", old_global, new_global);
             }
             nm::signals::notify_global_state_changed(nm_conn, shared, new_global).await;
-            connectivity::trigger_on_global_transition(nm_conn, shared, old_global, new_global);
+            connectivity::trigger_on_global_transition(old_global, new_global);
         }
     }
 

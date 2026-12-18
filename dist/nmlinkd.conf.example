@@ -15,7 +15,8 @@ uri = "http://nmcheck.gnome.org/check_network_status.txt"
 # "X-NetworkManager-Status: online" header.
 response = "NetworkManager is online"
 
-# How often to re-probe while connected, in seconds.
+# How often to re-probe while online, in seconds. Until the check succeeds,
+# it's retried after 1, 2, 4, then every 8 seconds.
 interval_secs = 300
 
 # How long to wait for a response before giving up, in seconds.
